@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Writing to a Claude Code process that just died must fail quietly, not kill the app.
+        signal(SIGPIPE, SIG_IGN)
         agent = Agent()
         hotKey = HotKey.defaultToggle { [weak self] in self?.agent.toggle() }
 

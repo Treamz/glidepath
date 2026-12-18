@@ -14,8 +14,18 @@ final class MCPServer {
 
     var url: String { "http://127.0.0.1:\(port)/mcp" }
 
+    private var starting: Task<Void, Error>?
+
     func start() async throws {
         if listener != nil, port != 0 { return }
+        if let starting { return try await starting.value }
+        let task = Task { try await self.listen() }
+        starting = task
+        defer { starting = nil }
+        try await task.value
+    }
+
+    private func listen() async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -32,6 +42,8 @@ final class MCPServer {
                     if !once.done { once.done = true; continuation.resume(returning: listener.port?.rawValue ?? 0) }
                 case .failed(let error):
                     if !once.done { once.done = true; continuation.resume(throwing: error) }
+                case .cancelled:
+                    if !once.done { once.done = true; continuation.resume(throwing: ClaudeError(message: "Tool server stopped")) }
                 default: break
                 }
             }
@@ -143,7 +155,7 @@ private struct HTTPRequest {
             guard let colon = line.firstIndex(of: ":") else { continue }
             headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        let length = Int(headers["content-length"] ?? "0") ?? 0
+        let length = max(0, min(Int(headers["content-length"] ?? "0") ?? 0, 8 << 20))
         let bodyStart = range.upperBound
         guard data.count - bodyStart >= length else { return nil }
         method = String(first[0])

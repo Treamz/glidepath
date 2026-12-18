@@ -38,6 +38,9 @@ final class Agent {
 
     /// The epoch Claude's current run belongs to.
     private var claudeRunEpoch = 0
+    /// Bumped whenever Claude is cancelled, so an action already running for it stops.
+    private var claudeToken = 0
+    private var stoppedAt = Date.distantPast
     private var claudeLine = ""
     /// Hybrid: Gemini's pending delegate_to_claude call, answered when Claude finishes.
     private var delegateCall: (id: String, owner: LiveClient)?
@@ -222,8 +225,12 @@ final class Agent {
             speakingUntil = max(speakingUntil, Date()) + seconds
             if case .acting = hud.model.status {} else { hud.model.status = .speaking }
         case .userTranscript(let text):
-            // Speech that overlaps the Stop itself must not unlatch it.
-            if !awaitingTurnAfterStop { stopLatched = false }
+            // Speech that overlaps the Stop itself must not unlatch it; speech a couple of
+            // seconds later does, even if Gemini never closed its turn.
+            if !awaitingTurnAfterStop || Date().timeIntervalSince(stoppedAt) > 2 {
+                awaitingTurnAfterStop = false
+                stopLatched = false
+            }
             if hud.model.status == .speaking || hud.model.status == .listening { hud.model.modelLine = "" }
             hud.model.userLine = appendLine(hud.model.userLine, text)
         case .modelTranscript(let text):
@@ -247,6 +254,11 @@ final class Agent {
         case .toolCalls(let calls):
             enqueue(calls)
         case .toolCancelled(let ids):
+            // Gemini withdrew its hand-off: stop Claude and don't answer the call.
+            if let call = delegateCall, ids.contains(call.id) {
+                delegateCall = nil
+                cancelClaude()
+            }
             let pending = Set(ids).intersection(queuedIDs)
             cancelledIDs.formUnion(pending)
             if let current = currentCallID, pending.contains(current) {
@@ -270,9 +282,16 @@ final class Agent {
         let owner = client
         var queued: [ToolCall] = []
         for call in calls {
-            switch call.name {
-            case ToolSpecs.delegate.name: delegate(call, owner: owner)
-            default: queued.append(call)
+            if call.name == ToolSpecs.delegate.name {
+                // A hand-off that arrives after Stop must not start a whole new task.
+                if stopLatched {
+                    owner?.sendToolResponses([["id": call.id, "name": call.name,
+                                               "response": ["error": "Stopped by the user. Do not continue."]]])
+                } else {
+                    delegate(call, owner: owner)
+                }
+            } else {
+                queued.append(call)
             }
         }
         guard !queued.isEmpty else { return }
@@ -326,15 +345,21 @@ final class Agent {
         delegateCall = (call.id, owner)
         claudeLine = ""
         hud.model.modelLine = "Claude: on it…"
-        if claude.isBusy { claude.cancel() }
+        if claude.isBusy { cancelClaude() }
         sendToClaude(Prompts.delegate(task: task))
+    }
+
+    private func cancelClaude() {
+        claudeToken += 1
+        executor.resolveConfirmation(false)
+        claude?.cancel()
     }
 
     /// Stops Claude's delegated task and tells Gemini. Returns the reply for cancel_claude_task.
     private func cancelDelegation(reason: String) -> [String: Any] {
         guard let call = delegateCall else { return ["ok": true, "note": "Claude had no task."] }
         delegateCall = nil
-        claude?.cancel()
+        cancelClaude()
         call.owner.sendToolResponses([[
             "id": call.id, "name": ToolSpecs.delegate.name,
             "response": ["error": "Claude's task was stopped: \(reason)"], "scheduling": "SILENT",
@@ -376,11 +401,13 @@ final class Agent {
 
     private func runClaudeTool(_ name: String, _ args: [String: Any]) async -> ToolOutcome {
         let runEpoch = claudeRunEpoch
-        guard running, epoch == runEpoch, !stopLatched else {
+        let token = claudeToken
+        guard running, epoch == runEpoch, !stopLatched, claude?.acceptsTools == true else {
             return ToolOutcome(json: ["error": "Stopped by the user. Do not continue."])
         }
         let outcome = await executor.execute(name, args, space: .screenshot) { [weak self] in
-            self?.epoch == runEpoch && self?.stopLatched == false
+            guard let self else { return false }
+            return self.epoch == runEpoch && !self.stopLatched && self.claudeToken == token
         }
         if case .acting = hud.model.status { hud.model.status = .thinking }
         if case .paused = hud.model.status { hud.model.status = .thinking }
@@ -393,12 +420,12 @@ final class Agent {
             claudeRunEpoch = epoch
             claudeLine = ""
         }
-        stopLatched = false
         hud.model.status = .thinking
         claude.send(text)
     }
 
     private func claudeFinished(_ result: Result<String, Error>) {
+        guard running else { return }
         if let call = delegateCall {
             // Hybrid: report back to Gemini, which tells the user.
             delegateCall = nil
@@ -466,6 +493,9 @@ final class Agent {
             stopTask()
             return
         }
+        // While a reply is being read aloud, a phrase that repeats it is our own echo, not the user.
+        if let speaker, Date() < speaker.speakingUntil, claudeLine.lowercased().contains(bare), bare.count > 3 { return }
+        stopLatched = false
         sendToClaude(text)
     }
 
@@ -508,8 +538,9 @@ final class Agent {
         speaker?.stop()
         speakingUntil = .distantPast
         overlay.clear()
+        stoppedAt = Date()
         if delegateCall != nil { _ = cancelDelegation(reason: "The user pressed Stop.") }
-        claude?.cancel()
+        cancelClaude()
         hud.model.status = .listening
         hud.model.modelLine = "Stopped."
         client?.sendText("[The user pressed Stop. Abandon the current task immediately, do not take any more actions, and wait quietly for new instructions.]")

@@ -24,7 +24,12 @@ final class Speaker {
         }
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.08
         speakingUntil = Date().addingTimeInterval(Double(trimmed.count) / 14)
-        synthesizer.write(utterance) { buffer in
+        synthesizer.write(utterance, toBufferCallback: Self.player(for: audio))
+    }
+
+    /// Built outside the main actor: the synthesizer calls it on its own thread.
+    private nonisolated static func player(for audio: AudioIO) -> AVSpeechSynthesizer.BufferCallback {
+        { buffer in
             if let pcm = buffer as? AVAudioPCMBuffer { audio.play(buffer: pcm) }
         }
     }

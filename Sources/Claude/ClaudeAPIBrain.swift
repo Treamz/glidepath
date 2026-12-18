@@ -7,6 +7,9 @@ final class ClaudeAPIBrain: ClaudeBrain {
     var onText: (String) -> Void = { _ in }
     var onFinish: (Result<String, Error>) -> Void = { _ in }
     private(set) var isBusy = false
+    var acceptsTools: Bool { isBusy }
+    /// Bumped on every run and every cancel; tool tasks from an older run don't execute.
+    private var generation = 0
 
     private let apiKey: String
     private let model: String
@@ -42,10 +45,12 @@ final class ClaudeAPIBrain: ClaudeBrain {
             return
         }
         isBusy = true
+        generation += 1
         runTask = Task { [weak self] in await self?.run(firstMessage: text) }
     }
 
     func cancel() {
+        generation += 1
         runTask?.cancel()
         runTask = nil
         additions.removeAll()
@@ -70,6 +75,8 @@ final class ClaudeAPIBrain: ClaudeBrain {
                 let turn = try await streamTurn()
                 try Task.checkCancellation()
                 finalText = turn.text
+                // An empty assistant turn would make every later request invalid.
+                guard !turn.blocks.isEmpty else { break }
                 history.append(["role": "assistant", "content": turn.blocks])
                 var results = turn.results
                 if !additions.isEmpty {
@@ -161,7 +168,8 @@ final class ClaudeAPIBrain: ClaudeBrain {
                     turn.text += textBuffer
                     if !textBuffer.isEmpty { turn.blocks.append(block) }
                 } else if block["type"] as? String == "tool_use" {
-                    let input = (try? JSONSerialization.jsonObject(with: Data((partialJSON.isEmpty ? "{}" : partialJSON).utf8))) as? [String: Any] ?? [:]
+                    let parsed = (try? JSONSerialization.jsonObject(with: Data((partialJSON.isEmpty ? "{}" : partialJSON).utf8))) as? [String: Any]
+                    let input = parsed ?? [:]
                     block["input"] = input
                     turn.blocks.append(block)
                     let id = block["id"] as? String ?? ""
@@ -169,9 +177,19 @@ final class ClaudeAPIBrain: ClaudeBrain {
                     let previous = toolChain
                     let handler = handleTool
                     let args = JSONBox(input)
-                    toolChain = Task { @MainActor in
+                    let runGeneration = generation
+                    let truncated = parsed == nil
+                    toolChain = Task { @MainActor [weak self] in
                         var done = await previous?.value.items ?? []
-                        let outcome = await handler(name, args.value)
+                        let outcome: ToolOutcome
+                        if truncated {
+                            // Never act on cut-off arguments: a missing x/y would click the corner.
+                            outcome = ToolOutcome(json: ["error": "The tool input was malformed or cut off; call the tool again."])
+                        } else if self?.generation != runGeneration {
+                            outcome = ToolOutcome(json: ["error": "Stopped by the user. Do not continue."])
+                        } else {
+                            outcome = await handler(name, args.value)
+                        }
                         done.append(Self.toolResult(id: id, outcome: outcome))
                         return JSONList(items: done)
                     }

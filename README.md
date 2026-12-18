@@ -1,28 +1,35 @@
 # Glidepath
 
 Talk to your Mac and watch it work. An open-source, real-time computer-use agent for macOS,
-built natively in Swift on the **Gemini Live API**.
+built natively in Swift. Choose its brain:
 
-Glidepath streams your voice and a live view of your screen to Gemini. The model answers out loud,
-points at things, draws on the screen, and (when you ask it to) clicks, types and opens apps for you.
+| Mode | How it sees | How it hears and talks | Best for |
+|---|---|---|---|
+| **Gemini Live** | Live video of the screen, about 1 FPS | Gemini's own voice, and you can talk over it | Conversation, showing you where things are, apps without accessibility (canvases, games) |
+| **Claude** | The frontmost window read as text through Accessibility, plus a screenshot when needed | Speech is transcribed on your Mac, and replies are read aloud | Precise, multi-step work in ordinary apps |
+| **Hybrid** | Gemini watches and talks; it hands long tasks to Claude and tells you the result | Gemini | Both at once |
 
-> Independent project. Not affiliated with OpenAI or Google.
+Claude is reached either through **your own Claude Code** (your Pro or Max plan, no API key) or with an **Anthropic API key**.
+
+> Independent project. Not affiliated with OpenAI, Google or Anthropic.
 
 ## What it does
 
 - **Voice or text.** Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>Space</kbd> and talk. It starts on the first step while you are still talking, and you can change course mid-task.
-- **Sees your screen live.** About one frame a second, plus a fresh frame right after each action. Its own HUD and drawings are left out of the picture.
 - **Shows or does.** Ask "where is dark mode?" and it points with a labelled ghost pointer or circles the switch. Say "turn it on" and it clicks it.
-- **Precise clicks.** Before small targets it reads the frontmost app's Accessibility tree and clicks exact centres instead of guessing from video.
+- **Precise clicks.** Both brains can read the frontmost app's Accessibility tree and click exact centres instead of guessing from pixels.
 - **Your cursor stays yours.** After each click the pointer jumps back where you left it. Move the mouse or type and Glidepath waits until you stop.
-- **Guardrails.** Anything that sends, posts, buys or deletes gets a countdown in the HUD that you can cancel. <kbd>Esc</kbd> twice or **Stop** ends the task at once. It never types passwords.
-- **Bring your own key.** Your Gemini API key stays in the macOS Keychain. Audio and frames go straight from your Mac to Google, with no server in between.
+- **Guardrails that don't trust the model.** Anything that sends, posts, buys or deletes gets a countdown in the HUD that you can cancel. Return in a terminal, ⌘Delete, ⌘Return and long-query URLs always get the countdown, whatever the model says. <kbd>Esc</kbd> twice, **Stop**, or saying "stop" ends the task. It never types passwords.
+- **Claude Code runs locked down.** Its built-in tools (shell, files, web) are turned off. It only gets Glidepath's screen tools, served on 127.0.0.1 behind a token that is new on every launch.
+- **Keys stay in the Keychain.** Audio, frames and text go straight from your Mac to the provider you chose, with no server in between.
 
 ## Requirements
 
-- macOS 15 or later
-- Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
-- A Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+- macOS 26 or later (on-device speech recognition)
+- Xcode 26+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+- At least one of:
+  - a Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey), for the Gemini and Hybrid modes;
+  - Claude Code installed and signed in, or an Anthropic API key, for the Claude and Hybrid modes.
 
 ## Build
 
@@ -36,39 +43,45 @@ permissions to the app's signature, so an ad-hoc build loses them after every re
 
 ## First run
 
-1. Paste your API key in Settings.
-2. Allow **Screen Recording**, **Accessibility** (to click and type) and **Microphone**.
+1. In Settings, choose a mode and paste the key it needs.
+2. Allow **Screen Recording**, **Accessibility** (to click and type), **Microphone**, and, for Claude mode, **Speech Recognition**.
 3. Press <kbd>⌃⌥Space</kbd> and say what you need.
 
 | Control | What it does |
 |---|---|
 | <kbd>⌃⌥Space</kbd> | Open / minimise the bar (starts a session) |
-| Stop, or <kbd>Esc</kbd> twice | Stop the current task, keep listening |
+| Stop, <kbd>Esc</kbd> twice, or say "stop" | Stop the current task, keep listening |
 | Mic button | Mute, then type instead |
 | × | End the session |
 
 ## How it works
 
 ```
-mic ─► AVAudioEngine (voice processing, echo cancel) ─► 16 kHz PCM ─┐
-screen ─► ScreenCaptureKit, ~1 FPS JPEG ────────────────────────────┼─► Gemini Live (WebSocket)
-                                                                     │        │
-speaker ◄─ 24 kHz PCM ◄──────────────────────────────────────────────┘        │ function calls
-overlay (pointer, circles, arrows) ◄── Agent ◄──────────────────────────────────┘
-CGEvent clicks / keys, NSWorkspace, Accessibility ◄──┘
+                 ┌──────────── Gemini Live (WebSocket) ─────────────┐
+mic 16 kHz ─────►│ voice + ~1 FPS JPEG frames in, voice + tool calls out │──┐
+screen ─────────►└──────────────────────────────────────────────────┘  │ delegate_to_claude
+                                                                       ▼ (hybrid)
+mic ─► SpeechAnalyzer (on device) ─► text + window as text ─► Claude ─► tool calls
+                                                   (Messages API, or Claude Code via local MCP)
+                                                                       │
+              ActionExecutor: overlay pointer and drawings, CGEvent clicks and keys,
+              NSWorkspace, Accessibility, confirmations, Stop ◄────────┘
 ```
 
-- `Sources/Gemini/LiveClient.swift`: the `BidiGenerateContent` socket, with context-window compression (audio and video sessions otherwise end after 2 minutes) and session resumption across server resets.
-- `Sources/Agent/ToolCatalog.swift`: the system prompt and the functions the model can call: `point_at`, `annotate`, `clear_annotations`, `click`, `type_text`, `press_keys`, `scroll`, `drag`, `open_app`, `open_url`, `list_ui_elements`, `wait`.
-- `Sources/Agent/Agent.swift`: runs those calls in order, with confirmation, Stop and user-takeover handling.
+- `Sources/Gemini/LiveClient.swift`: the `BidiGenerateContent` socket, with context-window compression and session resumption.
+- `Sources/Claude/ClaudeAPIBrain.swift`: streaming Messages API. Each tool starts the moment its block finishes streaming.
+- `Sources/Claude/ClaudeCodeBrain.swift` + `MCPServer.swift`: a headless `claude -p` session speaking stream-json, with Glidepath's tools over MCP.
+- `Sources/Agent/ToolSpec.swift`: the tools and prompts, written once and rendered for Gemini, Claude and MCP.
+- `Sources/Agent/ActionExecutor.swift`: runs every tool, with confirmations, Stop and user takeover.
+- `Sources/Agent/Agent.swift`: picks the brain and hands work between them.
 
-Coordinates are normalized 0–1000 over the screen frame, the scale Gemini is trained on.
+Gemini uses coordinates normalized to 0–1000. Claude uses pixels of a screenshot whose longest side is 1280.
 
 ## Limits
 
 - Main display only for now.
-- Gemini takes video at about 1 FPS, so very fast-changing screens are seen with a delay.
-- The microphone streams the whole time a session is open, and that is billed by Google. Mute it or end the session when you are done.
+- Gemini sees about 1 FPS. Claude doesn't watch at all between steps; it reads the window again after acting.
+- In Gemini modes the microphone streams the whole session, and Google bills for that. Mute it or end the session when you are done.
 
 ## License
 

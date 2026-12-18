@@ -13,6 +13,8 @@ protocol ClaudeBrain: AnyObject {
     /// The run finished; the argument is its final text (may be empty), or an error.
     var onFinish: (Result<String, Error>) -> Void { get set }
     var isBusy: Bool { get }
+    /// False once a run was cancelled: tool calls still in flight from it must be refused.
+    var acceptsTools: Bool { get }
 
     /// Start a task, or, while one runs, add to it ("The user added: …").
     func send(_ text: String)

@@ -23,6 +23,8 @@ final class ActionExecutor {
     private let screen: ScreenStreamer
     private let takeover: TakeoverMonitor
     private let settings = Settings.shared
+    private static let specs: [String: ToolSpec] = Dictionary(
+        uniqueKeysWithValues: (ToolSpecs.all(.normalized) + [ToolSpecs.screenshot]).map { ($0.name, $0) })
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
 
     init(hud: HUDController, overlay: OverlayController, screen: ScreenStreamer, takeover: TakeoverMonitor) {
@@ -38,6 +40,11 @@ final class ActionExecutor {
     func execute(_ name: String, _ a: [String: Any], space: CoordinateSpace,
                  isCurrent: @escaping @MainActor () -> Bool) async -> ToolOutcome {
         let speed = settings.actionSpeed.travel
+        // Missing coordinates would otherwise default to a corner of the screen.
+        if let spec = Self.specs[name] {
+            let missing = spec.params.filter { $0.required && a[$0.name] == nil }.map(\.name)
+            if !missing.isEmpty { return fail("Missing \(missing.joined(separator: ", ")). Call \(name) again with them.") }
+        }
         let needsAX = ["click", "type_text", "press_keys", "scroll", "drag"].contains(name)
         if needsAX, !AXIsProcessTrusted() {
             return fail("Glidepath has no Accessibility permission, so it cannot click or type. Show the user instead, and tell them to allow it in Settings.")
@@ -204,7 +211,11 @@ final class ActionExecutor {
         var lines = ["Frontmost app: \(app.isEmpty ? front : app). Screen is \(Int(size.x))x\(Int(size.y)) in your coordinates."]
         for e in elements {
             let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
-            lines.append("\(e.role) \"\(e.label)\" at (\(Int(c.x.rounded())), \(Int(c.y.rounded())))")
+            // Labels are untrusted page text: keep them on one line and unable to close the tag.
+            let label = e.label.replacingOccurrences(of: "\"", with: "'")
+                .replacingOccurrences(of: "<", with: "‹").replacingOccurrences(of: ">", with: "›")
+                .components(separatedBy: .newlines).joined(separator: " ")
+            lines.append("\(e.role) \"\(label)\" at (\(Int(c.x.rounded())), \(Int(c.y.rounded())))")
         }
         if elements.isEmpty { lines.append("(No accessible elements; take a screenshot to see the window.)") }
         return lines.joined(separator: "\n")
