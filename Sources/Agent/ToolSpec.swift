@@ -77,7 +77,14 @@ enum ToolSpecs {
                            p("from_x", .number, "Arrow start X"), p("from_y", .number, "Arrow start Y"), p("text", .string, "Text to show")],
                   acts: false),
             .init(name: "clear_annotations", description: "Remove all drawings, notes and the pointer from the screen.", params: [], acts: false),
-            .init(name: "click", description: "Click at a point on the screen.",
+            .init(name: "press_element", description: "Press a button, link, tab or menu item in the frontmost app by its visible label, through Accessibility. Most reliable way to click anything that has a name, including links and buttons inside web pages (Gmail's \"Inbox\", \"Compose\"). If several match, it returns them; call again with index.",
+                  params: [p("label", .string, "The control's visible name, e.g. \"Inbox\"", true),
+                           p("role", .choice(["Link", "Button", "Tab", "MenuItem", "Row", "Cell", "CheckBox", "RadioButton"]), "Optional kind of control"),
+                           p("index", .integer, "Which match to press when several have the same label (1 = first)"),
+                           p("irreversible", .boolean, "True if this sends, deletes, buys, posts or shares"),
+                           p("summary", .string, "For irreversible actions: what will happen, in the user's language")],
+                  acts: true),
+            .init(name: "click", description: "Click at a point on the screen. Prefer press_element when the target has a name.",
                   params: [p("x", .number, "X, \(xy)", true), p("y", .number, "Y, \(xy)", true),
                            p("button", .choice(["left", "right"]), "Mouse button"), p("clicks", .integer, "1, or 2 for a double click"),
                            p("label", .string, "What is being clicked, shown to the user"),
@@ -145,8 +152,9 @@ enum Prompts {
         short: a few words while acting, one or two sentences when done. Do not narrate every click.
         - If the user asks where something is or how to do something, SHOW them with point_at or annotate \
         instead of acting. Only operate the computer when they ask you to do it.
-        - Before clicking small or dense controls, call list_ui_elements (optionally with a word to search for) \
-        and use the exact centre it returns. It is far more precise than estimating from the video.
+        - To click anything that has a visible name (buttons, links, tabs, menu items, also inside web pages), \
+        use press_element with that name. Use click with coordinates only for things without a name, and then \
+        take the exact centre from list_ui_elements rather than estimating from the video.
         - To launch apps prefer open_app; for websites prefer open_url. Keyboard shortcuts are often fastest.
         - After each action, look at the next frame to confirm it worked before going on. If something did \
         not change, try a different approach rather than repeating the same click.
@@ -173,8 +181,8 @@ enum Prompts {
         space (the same space the screenshot tool returns), x from the left, y from the top.
 
         How to work:
-        - Act at once with the fewest steps. Prefer open_app, open_url and keyboard shortcuts; click controls \
-        using the exact centres from the snapshot or list_ui_elements.
+        - Act at once with the fewest steps. Prefer open_app, open_url and keyboard shortcuts. Press named \
+        controls with press_element; use click with the exact centres from the snapshot only for unnamed targets.
         - After actions that change the window, call list_ui_elements to see the new state before acting further. \
         Use screenshot only when the element list does not show what you need.
         - If the user asks where something is or how to do it, show them with point_at or annotate instead of acting.

@@ -45,7 +45,7 @@ final class ActionExecutor {
             let missing = spec.params.filter { $0.required && a[$0.name] == nil }.map(\.name)
             if !missing.isEmpty { return fail("Missing \(missing.joined(separator: ", ")). Call \(name) again with them.") }
         }
-        let needsAX = ["click", "type_text", "press_keys", "scroll", "drag"].contains(name)
+        let needsAX = ["click", "press_element", "type_text", "press_keys", "scroll", "drag"].contains(name)
         if needsAX, !AXIsProcessTrusted() {
             return fail("Glidepath has no Accessibility permission, so it cannot click or type. Show the user instead, and tell them to allow it in Settings.")
         }
@@ -83,6 +83,40 @@ final class ActionExecutor {
             overlay.clear()
             return ok()
 
+        case "press_element":
+            let label = string(a, "label")
+            let role = a["role"] as? String
+            let index = a["index"] != nil ? integer(a, "index", 1) : nil
+            hud.model.status = .acting("Pressing \(label)")
+            if bool(a, "irreversible"), !(await confirm(string(a, "summary", fallback: label), isCurrent)) {
+                return cancelled()
+            }
+            guard isCurrent() else { return stopped() }
+            let before = await Self.windowTitle()
+            let result = await Task.detached {
+                UIElements.press(label: label, role: role, index: index, deadline: Date().addingTimeInterval(2.5))
+            }.value
+            if let pressed = result.pressed {
+                await overlay.glide(to: CGPoint(x: pressed.frame.midX, y: pressed.frame.midY), label: label, duration: 0)
+                overlay.tap()
+                return withChange(before, await afterAction(settle: 350), pressed: pressed)
+            }
+            if let p = result.clickAt {
+                // No press action (some web elements): click its exact centre instead.
+                await overlay.glide(to: p, label: label, duration: speed)
+                overlay.tap()
+                await withCursorRestored(at: [p]) { InputDriver.click(at: p) }
+                return withChange(before, await afterAction(settle: 350), pressed: result.candidates.first)
+            }
+            if !result.candidates.isEmpty {
+                let list = result.candidates.enumerated().map { i, e -> [String: Any] in
+                    let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
+                    return ["index": i + 1, "role": e.role, "label": e.label, "x": Int(c.x.rounded()), "y": Int(c.y.rounded())]
+                }
+                return ToolOutcome(json: ["error": "Several controls match \"\(label)\". Call press_element again with index.", "matches": list])
+            }
+            return fail("No control named \"\(label)\" found in \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "the frontmost app"). Check the exact text with list_ui_elements, or click by coordinates.")
+
         case "click":
             let p = point(a, "x", "y", space)
             let label = string(a, "label")
@@ -93,10 +127,11 @@ final class ActionExecutor {
             }
             guard isCurrent() else { return stopped() }
             overlay.tap()
+            let before = await Self.windowTitle()
             await withCursorRestored(at: [p]) {
                 InputDriver.click(at: p, right: string(a, "button") == "right", count: integer(a, "clicks", 1))
             }
-            return await afterAction(settle: 250)
+            return withChange(before, await afterAction(settle: 300), pressed: nil)
 
         case "type_text":
             let text = (a["text"] as? String) ?? ""
@@ -272,6 +307,22 @@ final class ActionExecutor {
         if !focus.isEmpty { outcome.json["focused"] = focus }
         // No field values in the log: they can be private.
         Log.info("after action: app \(focus["app"] ?? "?"), window \(focus["window"] ?? "?"), focused \(focus["role"] ?? "-")")
+        return outcome
+    }
+
+    private static func windowTitle() async -> String {
+        await Task.detached { UIElements.focusSummary()["window"] ?? "" }.value
+    }
+
+    /// Adds whether the window changed, so "done" can be checked against something real.
+    private func withChange(_ before: String, _ outcome: ToolOutcome, pressed: UIElements.Element?) -> ToolOutcome {
+        var outcome = outcome
+        let after = (outcome.json["focused"] as? [String: String])?["window"] ?? ""
+        outcome.json["window_title_changed"] = before != after
+        if let pressed { outcome.json["pressed"] = "\(pressed.role) \"\(pressed.label)\"" }
+        if before == after {
+            outcome.json["note"] = "The window title did not change. Check the next frame before saying it worked."
+        }
         return outcome
     }
 
