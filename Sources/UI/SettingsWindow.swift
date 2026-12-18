@@ -30,6 +30,31 @@ private struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("Mascot") {
+                Toggle("Show a mascot on screen", isOn: $settings.mascotEnabled)
+                if settings.mascotEnabled {
+                    MascotPicker(settings: settings)
+                    HStack {
+                        ColorPicker("Colour", selection: $settings.mascotTint, supportsOpacity: false)
+                            .disabled(settings.mascotCharacter == .custom)
+                        Button("Reset") { settings.mascotTint = settings.mascotCharacter.defaultTint }
+                            .disabled(settings.mascotCharacter == .custom)
+                    }
+                    Picker("Size", selection: $settings.mascotSize) {
+                        ForEach(MascotSize.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("Flies to what it's working on", isOn: $settings.mascotFlies)
+                    Toggle("Speech bubble", isOn: $settings.mascotBubble)
+                    HStack {
+                        Button("Use my own picture or GIF…") { chooseCustomImage() }
+                        Button("Move home to the corner") { settings.mascotHomeX = -1; settings.mascotHomeY = -1 }
+                    }
+                    if let customError {
+                        Text(customError).font(.caption).foregroundStyle(.red)
+                    }
+                }
+            }
             Section("Mode") {
                 Picker("Brain", selection: $settings.mode) {
                     ForEach(BrainMode.allCases) { Text($0.title).tag($0) }
@@ -97,6 +122,22 @@ private struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 560, height: 760)
+    }
+
+    @State private var customError: String?
+
+    private func chooseCustomImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .gif, .heic, .webP, .tiff]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a square-ish picture or animated GIF for your mascot"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try settings.setCustomMascot(from: url)
+            customError = nil
+        } catch {
+            customError = error.localizedDescription
+        }
     }
 
     private func permissionRow(_ title: String, granted: Bool, request: @escaping () -> Void) -> some View {

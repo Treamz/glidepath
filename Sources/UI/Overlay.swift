@@ -16,6 +16,8 @@ final class OverlayModel: ObservableObject {
     @Published var annotations: [Annotation] = []
     @Published var pointer: CGPoint?
     @Published var pointerLabel = ""
+    /// The spot the mascot is working on, marked with a ring.
+    @Published var target: CGPoint?
     @Published var pulse = 0
 }
 
@@ -45,12 +47,25 @@ final class OverlayController {
     func hide() {
         window?.orderOut(nil)
         model.pointer = nil
+        model.target = nil
         model.annotations.removeAll()
     }
 
-    /// Glides the ghost pointer to a point, then holds it there.
+    /// When set (the mascot is on and flies), it travels to targets instead of the ghost pointer.
+    /// Returns false if it can't, and the ghost pointer is used.
+    var flyer: ((CGPoint, String, Double) async -> Bool)?
+
+    /// Brings the pointer (or the mascot) to a point, then holds it there.
     func glide(to point: CGPoint, label: String = "", duration: Double) async {
+        if let flyer, await flyer(point, label, duration) {
+            withAnimation(.easeOut(duration: 0.15)) {
+                model.pointer = nil
+                model.target = point
+            }
+            return
+        }
         withAnimation(.easeOut(duration: duration)) {
+            model.target = nil
             model.pointer = point
             model.pointerLabel = label
         }
@@ -67,7 +82,13 @@ final class OverlayController {
         withAnimation(.easeOut(duration: 0.2)) {
             model.annotations.removeAll()
             model.pointer = nil
+            model.target = nil
         }
+    }
+
+    /// Removes the target ring a moment after the work is done.
+    func clearTarget() {
+        withAnimation(.easeOut(duration: 0.3)) { model.target = nil }
     }
 }
 
@@ -81,6 +102,11 @@ private struct OverlayView: View {
             Color.clear
             ForEach(model.annotations) { item in
                 annotationView(item)
+            }
+            if let t = model.target {
+                TargetRing(pulse: model.pulse, tint: accent)
+                    .position(t)
+                    .allowsHitTesting(false)
             }
             if let p = model.pointer {
                 GhostPointer(label: model.pointerLabel, pulse: model.pulse, tint: accent)
@@ -168,6 +194,29 @@ private struct GhostPointer: View {
         .onChange(of: pulse) {
             ring = false
             withAnimation(.easeOut(duration: 0.45)) { ring = true }
+        }
+    }
+}
+
+/// A small ring where the mascot is about to click, which ripples on the click.
+private struct TargetRing: View {
+    let pulse: Int
+    let tint: Color
+    @State private var ripple = false
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(tint, lineWidth: 2.5).frame(width: 22, height: 22)
+            Circle().fill(tint).frame(width: 6, height: 6)
+            Circle().stroke(tint, lineWidth: 3)
+                .frame(width: 22, height: 22)
+                .scaleEffect(ripple ? 2.4 : 1)
+                .opacity(ripple ? 0 : 0.9)
+        }
+        .shadow(color: tint.opacity(0.6), radius: 4)
+        .onChange(of: pulse) {
+            ripple = false
+            withAnimation(.easeOut(duration: 0.5)) { ripple = true }
         }
     }
 }

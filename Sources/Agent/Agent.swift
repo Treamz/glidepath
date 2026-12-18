@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import Combine
 
 /// Ties the brains (Gemini Live, Claude, or both), mic, speaker, screen feed,
 /// overlay and HUD together, and routes every tool call through one executor.
@@ -57,20 +58,74 @@ final class Agent {
         m.onConfirmNow = { [weak self] in self?.executor.resolveConfirmation(true) }
         m.onCancelConfirm = { [weak self] in self?.executor.resolveConfirmation(false) }
         takeover.onDoubleEscape = { [weak self] in self?.stopTask() }
+        wireMascot()
+    }
+
+    // MARK: Mascot
+
+    let mascot = MascotController()
+    private var mascotSubscriptions: [AnyCancellable] = []
+
+    private var usesMascot: Bool { settings.mascotEnabled }
+
+    private func wireMascot() {
+        executor.mascot = mascot
+        mascot.onTap = { [weak self] in self?.togglePanel() }
+        overlay.flyer = { [weak self] point, label, duration in
+            await self?.mascot.fly(to: point, label: label, duration: duration) ?? false
+        }
+        hud.anchor = { [weak self] in
+            guard let self, self.mascot.isVisible else { return nil }
+            return self.mascot.characterFrame
+        }
+        let m = hud.model
+        mascotSubscriptions = [
+            m.$status.removeDuplicates().sink { [weak self] status in
+                MainActor.assumeIsolated {
+                    self?.mascot.setMood(status)
+                    if case .acting(let what) = status { self?.mascot.say(what, user: false, hold: 1.5) }
+                }
+            },
+            m.$modelLine.removeDuplicates().sink { [weak self] line in
+                MainActor.assumeIsolated { self?.mascot.say(line, user: false) }
+            },
+            m.$userLine.removeDuplicates().sink { [weak self] line in
+                MainActor.assumeIsolated { self?.mascot.say(line, user: true, hold: 2.5) }
+            },
+            m.$level.sink { [weak self] level in
+                MainActor.assumeIsolated { self?.mascot.model.micLevel = level }
+            },
+            // A countdown must be seen: open the panel for it.
+            m.$confirmation.sink { [weak self] confirmation in
+                MainActor.assumeIsolated { if confirmation != nil { self?.hud.show() } }
+            },
+        ]
+    }
+
+    /// Clicking the mascot opens or closes the controls beside it.
+    private func togglePanel() {
+        if hud.isVisible { hud.hide() } else { hud.show() }
     }
 
     // MARK: Session
 
-    /// The global shortcut: open and start, or minimise.
+    /// The global shortcut: start (showing the mascot), or open and close the controls.
     func toggle() {
         Log.info("hotkey: HUD visible \(hud.isVisible), running \(running)")
-        if hud.isVisible {
-            hud.hide()
-        } else {
-            hud.show()
+        if !running {
             overlay.show()
-            if !running { startSession() }
+            if usesMascot {
+                mascot.show()
+            } else {
+                hud.show()
+            }
+            startSession()
+            // If it couldn't start, show why.
+            if !running { hud.show() }
+            return
         }
+        if usesMascot, !mascot.isVisible { mascot.show(); return }
+        togglePanel()
     }
 
     func startSession() {
@@ -126,6 +181,7 @@ final class Agent {
         hud.model.userLine = ""
         hud.model.modelLine = ""
         hud.hide()
+        mascot.hide()
     }
 
     /// Disarm everything: pending actions, the countdown, media, sockets and Claude.
@@ -230,6 +286,7 @@ final class Agent {
             startGeminiMedia()
         case .audio(let pcm):
             audio?.play(pcm24k: pcm)
+            mascot.voice(level: Self.loudness(pcm))
             let seconds = Double(pcm.count) / 48_000 // 24 kHz, 2 bytes a sample
             speakingUntil = max(speakingUntil, Date()) + seconds
             if case .acting = hud.model.status {} else { hud.model.status = .speaking }
@@ -333,7 +390,29 @@ final class Agent {
         }
     }
 
+    /// RMS of 16-bit PCM, 0…1, for the mascot's mouth.
+    private static func loudness(_ pcm: Data) -> Float {
+        pcm.withUnsafeBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            guard !samples.isEmpty else { return 0 }
+            var sum: Float = 0
+            let stride = max(1, samples.count / 400)
+            var n = 0
+            for i in Swift.stride(from: 0, to: samples.count, by: stride) {
+                let s = Float(Int16(littleEndian: samples[i])) / 32768
+                sum += s * s
+                n += 1
+            }
+            return min(1, (sum / Float(max(n, 1))).squareRoot() * 3)
+        }
+    }
+
     private func settleStatus() {
+        // Let the target ring linger a moment after the last action.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            self?.overlay.clearTarget()
+        }
         guard running else { return }
         switch hud.model.status {
         case .acting, .paused: hud.model.status = claude?.isBusy == true ? .thinking : .listening
@@ -454,7 +533,17 @@ final class Agent {
         case .success(let text):
             let final = text.isEmpty ? claudeLine : text
             hud.model.modelLine = final.isEmpty ? "Done." : "Claude: " + final
-            if settings.speakReplies, activeMode == .claude, !final.isEmpty { speaker?.say(final) }
+            if settings.speakReplies, activeMode == .claude, !final.isEmpty, let speaker {
+                speaker.say(final)
+                // Let the mascot talk while the reply is read out.
+                hud.model.status = .speaking
+                let until = speaker.speakingUntil
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(max(0.5, until.timeIntervalSinceNow)))
+                    if self?.hud.model.status == .speaking { self?.hud.model.status = .listening }
+                }
+                return
+            }
         case .failure(let error):
             hud.model.modelLine = error.localizedDescription
         }

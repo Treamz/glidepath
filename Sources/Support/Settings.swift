@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import Security
+import SwiftUI
 
 /// How fast the on-screen pointer travels before an action lands.
 enum ActionSpeed: String, CaseIterable, Identifiable, Sendable {
@@ -79,6 +81,50 @@ final class Settings: ObservableObject {
         }
     }
 
+    // MARK: Mascot
+
+    @Published var mascotEnabled: Bool { didSet { defaults.set(mascotEnabled, forKey: "mascotEnabled") } }
+    @Published var mascotFlies: Bool { didSet { defaults.set(mascotFlies, forKey: "mascotFlies") } }
+    @Published var mascotBubble: Bool { didSet { defaults.set(mascotBubble, forKey: "mascotBubble") } }
+    @Published var mascotCharacter: MascotCharacter { didSet { defaults.set(mascotCharacter.rawValue, forKey: "mascotCharacter") } }
+    @Published var mascotSize: MascotSize { didSet { defaults.set(mascotSize.rawValue, forKey: "mascotSize") } }
+    @Published var mascotTint: Color { didSet { defaults.set(Self.encode(mascotTint), forKey: "mascotTint") } }
+    /// Home spot in global top-left points; -1 = the default corner.
+    @Published var mascotHomeX: Double { didSet { defaults.set(mascotHomeX, forKey: "mascotHomeX") } }
+    @Published var mascotHomeY: Double { didSet { defaults.set(mascotHomeY, forKey: "mascotHomeY") } }
+
+    private static var customMascotURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Glidepath/mascot", isDirectory: false)
+    }
+
+    /// Copies the user's picture or GIF into our folder and switches to it.
+    func setCustomMascot(from url: URL) throws {
+        let dir = Self.customMascotURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try Data(contentsOf: url)
+        guard NSImage(data: data) != nil else { throw ClaudeError(message: "That file is not an image.") }
+        guard data.count < 15_000_000 else { throw ClaudeError(message: "The image is too large (15 MB at most).") }
+        try data.write(to: Self.customMascotURL, options: .atomic)
+        customMascotImage = NSImage(data: data)
+        mascotCharacter = .custom
+    }
+
+    /// The user's own mascot picture, read once.
+    @Published private(set) var customMascotImage: NSImage?
+
+    func loadCustomMascotImage() -> NSImage? { customMascotImage }
+
+    private static func encode(_ color: Color) -> String {
+        let c = NSColor(color).usingColorSpace(.sRGB) ?? .systemBlue
+        return "\(c.redComponent),\(c.greenComponent),\(c.blueComponent)"
+    }
+
+    private static func decode(_ text: String?) -> Color? {
+        guard let parts = text?.split(separator: ",").compactMap({ Double($0) }), parts.count == 3 else { return nil }
+        return Color(red: parts[0], green: parts[1], blue: parts[2])
+    }
+
     @Published var apiKey: String { didSet { scheduleKeyWrite() } }
     private var keyWrite: Task<Void, Never>?
 
@@ -114,6 +160,16 @@ final class Settings: ObservableObject {
         actionSpeed = ActionSpeed(rawValue: defaults.string(forKey: "actionSpeed") ?? "") ?? .balanced
         let seconds = defaults.double(forKey: "confirmSeconds")
         confirmSeconds = seconds > 0 ? seconds : 3
+        mascotEnabled = defaults.object(forKey: "mascotEnabled") as? Bool ?? true
+        mascotFlies = defaults.object(forKey: "mascotFlies") as? Bool ?? true
+        mascotBubble = defaults.object(forKey: "mascotBubble") as? Bool ?? true
+        let character = MascotCharacter(rawValue: defaults.string(forKey: "mascotCharacter") ?? "") ?? .drop
+        mascotCharacter = character
+        mascotSize = MascotSize(rawValue: defaults.string(forKey: "mascotSize") ?? "") ?? .medium
+        mascotTint = Self.decode(defaults.string(forKey: "mascotTint")) ?? character.defaultTint
+        mascotHomeX = defaults.object(forKey: "mascotHomeX") as? Double ?? -1
+        mascotHomeY = defaults.object(forKey: "mascotHomeY") as? Double ?? -1
+        customMascotImage = (try? Data(contentsOf: Self.customMascotURL)).flatMap { NSImage(data: $0) }
         mode = BrainMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .gemini
         claudeTransport = ClaudeTransport(rawValue: defaults.string(forKey: "claudeTransport") ?? "") ?? .claudeCode
         claudeModel = defaults.string(forKey: "claudeModel") ?? "claude-sonnet-5-5"

@@ -26,6 +26,7 @@ final class ActionExecutor {
     private static let specs: [String: ToolSpec] = Dictionary(
         uniqueKeysWithValues: (ToolSpecs.all(.normalized) + [ToolSpecs.screenshot]).map { ($0.name, $0) })
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
+    weak var mascot: MascotController?
 
     init(hud: HUDController, overlay: OverlayController, screen: ScreenStreamer, takeover: TakeoverMonitor) {
         self.hud = hud
@@ -345,9 +346,11 @@ final class ActionExecutor {
             try? await Task.sleep(for: .milliseconds(60))
         }
         hud.setPassThrough(true)
+        mascot?.setPassThrough(true)
         await body()
         try? await Task.sleep(for: .milliseconds(underBar ? 250 : 120))
         hud.setPassThrough(false)
+        mascot?.setPassThrough(false)
         if underBar { hud.stepBack() }
         if let original { CGWarpMouseCursorPosition(original); CGAssociateMouseAndMouseCursorPosition(1) }
         takeover.markOwnInput()

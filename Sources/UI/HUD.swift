@@ -83,15 +83,30 @@ final class HUDController {
 
     private var changes: AnyCancellable?
 
+    /// When it returns a rect (the mascot, in global top-left points), the panel opens beside it
+    /// instead of at the top of the screen.
+    var anchor: () -> CGRect? = { nil }
+
     private func place() {
-        guard let panel, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        guard let panel, let screen = NSScreen.screens.first else { return }
         panel.contentView?.layoutSubtreeIfNeeded()
         var size = panel.contentView?.fittingSize ?? .zero
         // Before the first layout SwiftUI can report zero, which made an invisible window.
         if size.width < 100 || size.height < 60 { size = NSSize(width: 584, height: 150) }
         let visible = screen.visibleFrame
-        panel.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 8,
-                              width: size.width, height: size.height), display: true)
+        var frame = NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 8,
+                           width: size.width, height: size.height)
+        if let a = anchor() {
+            // Convert the mascot's rect to Cocoa coordinates, then sit above it, or below if there's no room.
+            let full = screen.frame
+            let mascot = NSRect(x: a.minX, y: full.maxY - a.maxY, width: a.width, height: a.height)
+            frame.origin.x = mascot.midX - size.width / 2
+            frame.origin.y = mascot.maxY + 4
+            if frame.maxY > visible.maxY { frame.origin.y = mascot.minY - size.height - 4 }
+            frame.origin.x = min(max(frame.minX, visible.minX + 8), visible.maxX - size.width - 8)
+            frame.origin.y = min(max(frame.minY, visible.minY + 8), visible.maxY - size.height - 8)
+        }
+        panel.setFrame(frame, display: true)
     }
 
     func hide() { panel?.orderOut(nil) }
