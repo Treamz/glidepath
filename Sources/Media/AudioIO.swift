@@ -13,8 +13,10 @@ final class AudioIO: @unchecked Sendable {
     /// Called when the input can't be converted or the engine can't restart.
     var onProblem: (@Sendable (String) -> Void)?
 
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var player = AVAudioPlayerNode()
+    /// Whether macOS echo cancellation is on (it fails on some audio setups).
+    private(set) var echoCancellation = false
     private let playFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
     private let sendFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
     private var monoFormat: AVAudioFormat?
@@ -27,13 +29,19 @@ final class AudioIO: @unchecked Sendable {
     private var reportedProblem = false
 
     func start() throws {
-        let input = engine.inputNode
-        try? input.setVoiceProcessingEnabled(true)
-        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
-        try startEngine()
+        do {
+            try build(voiceProcessing: true)
+        } catch {
+            // Voice processing refuses some device combinations (error -10875).
+            // Start plainly instead; the app still works, just without echo cancellation.
+            Log.info("audio: voice processing failed (\(error.localizedDescription)); retrying without it")
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            engine = AVAudioEngine()
+            player = AVAudioPlayerNode()
+            try build(voiceProcessing: false)
+        }
+        Log.info("audio: started, echo cancellation \(echoCancellation), input \(engine.inputNode.outputFormat(forBus: 0))")
 
         // A headset plugged in or AirPods connecting stops the engine; rebuild the tap and go on.
         configObserver = NotificationCenter.default.addObserver(
@@ -42,6 +50,18 @@ final class AudioIO: @unchecked Sendable {
             guard let self else { return }
             do { try self.startEngine() } catch { self.onProblem?("Audio device changed and could not restart: \(error.localizedDescription)") }
         }
+    }
+
+    private func build(voiceProcessing: Bool) throws {
+        let input = engine.inputNode
+        if voiceProcessing {
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        echoCancellation = voiceProcessing
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+        try startEngine()
     }
 
     private func startEngine() throws {

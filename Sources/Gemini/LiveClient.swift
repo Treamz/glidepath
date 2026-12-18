@@ -52,6 +52,7 @@ final class LiveClient {
     func connect() {
         closedByUs = false
         isSetUp = false
+        Log.info("gemini: connecting, model \(config.model), resuming \(resumeHandle != nil)")
         let endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         var components = URLComponents(string: endpoint)!
         components.queryItems = [URLQueryItem(name: "key", value: config.apiKey)]
@@ -127,7 +128,7 @@ final class LiveClient {
               let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else { return }
         task.send(.string(text)) { error in
-            if let error { NSLog("Glidepath send error: \(error.localizedDescription)") }
+            if let error { Log.info("send error: \(error.localizedDescription)") }
         }
     }
 
@@ -162,6 +163,7 @@ final class LiveClient {
 
     private func handleClose(reason: String, code: Int) {
         let wasSetUp = isSetUp
+        Log.info("gemini: closed code \(code), set up \(wasSetUp), by us \(closedByUs): \(reason)")
         task = nil
         isSetUp = false
         if closedByUs { return }
@@ -188,6 +190,7 @@ final class LiveClient {
 
     private func handle(_ message: [String: Any]) {
         if message["setupComplete"] != nil {
+            Log.info("gemini: setup complete")
             isSetUp = true
             setupAt = Date()
             onEvent(.ready)
@@ -209,6 +212,7 @@ final class LiveClient {
         }
         if let call = message["toolCall"] as? [String: Any],
            let functionCalls = call["functionCalls"] as? [[String: Any]] {
+            Log.info("gemini: tool calls \(functionCalls.compactMap { $0["name"] as? String })")
             let calls = functionCalls.compactMap { fc -> ToolCall? in
                 guard let name = fc["name"] as? String else { return nil }
                 return ToolCall(id: fc["id"] as? String ?? UUID().uuidString, name: name,
@@ -220,7 +224,7 @@ final class LiveClient {
             onEvent(.toolCancelled(cancellation["ids"] as? [String] ?? []))
         }
         if let error = message["error"] as? [String: Any] {
-            NSLog("Glidepath server error: \(error)")
+            Log.info("server error: \(error)")
         }
         guard let content = message["serverContent"] as? [String: Any] else { return }
         if content["interrupted"] as? Bool == true { onEvent(.interrupted) }

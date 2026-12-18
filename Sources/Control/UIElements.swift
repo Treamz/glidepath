@@ -50,6 +50,39 @@ enum UIElements {
         return (app.localizedName ?? "", found)
     }
 
+    /// Whether an app has at least one window, through Accessibility.
+    nonisolated static func hasWindow(pid: pid_t) -> Bool {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        if let _: AXUIElement = attribute(root, kAXFocusedWindowAttribute) { return true }
+        let windows: [AXUIElement]? = attribute(root, kAXWindowsAttribute)
+        return !(windows ?? []).isEmpty
+    }
+
+    /// What has keyboard focus now: app, window title, and the focused control with a bit of its text.
+    /// Lets the model verify an action instead of assuming it worked.
+    nonisolated static func focusSummary() -> [String: String] {
+        guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return [:] }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        var summary: [String: String] = ["app": app.localizedName ?? ""]
+        if let window: AXUIElement = attribute(root, kAXFocusedWindowAttribute) {
+            summary["window"] = (attribute(window, kAXTitleAttribute) as String?) ?? ""
+        } else {
+            summary["window"] = "(no window)"
+        }
+        if let element: AXUIElement = attribute(root, kAXFocusedUIElementAttribute) {
+            let role: String = attribute(element, kAXRoleAttribute) ?? ""
+            summary["role"] = role.replacingOccurrences(of: "AX", with: "")
+            let label = describe(element)
+            if !label.isEmpty { summary["label"] = String(label.prefix(80)) }
+            if let value: String = attribute(element, kAXValueAttribute) {
+                summary["value"] = value.count > 300 ? "…" + String(value.suffix(300)) : value
+            }
+        }
+        return summary
+    }
+
     private static func describe(_ element: AXUIElement) -> String {
         let keys = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute]
         var parts: [String] = []

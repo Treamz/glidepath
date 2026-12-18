@@ -191,6 +191,13 @@ enum Prompts {
     }
 
     private static let sharedRules = """
+    - Every action result reports "focused": the frontmost app, its window, and the focused control with its \
+    text. Check it. After typing, "typed_text_visible" says whether your text is really there. Never tell the \
+    user something is done unless a result or the screen confirms it; if it is not confirmed, look again or \
+    say what is still missing.
+    - After opening an app, make sure it is in front with a window before pressing keys or typing. \
+    To create something new (a note, a document), use the app's shortcut (for example cmd+n), then check \
+    that a new empty item is focused before typing.
     - Set irreversible=true on any action that sends, posts, publishes, buys, pays, deletes permanently, or \
     shares data with other people (for example the click on Send, or pressing Return in a chat box). \
     The user gets a few seconds to cancel it.

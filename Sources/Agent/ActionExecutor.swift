@@ -93,10 +93,10 @@ final class ActionExecutor {
             }
             guard isCurrent() else { return stopped() }
             overlay.tap()
-            await withCursorRestored {
+            await withCursorRestored(at: [p]) {
                 InputDriver.click(at: p, right: string(a, "button") == "right", count: integer(a, "clicks", 1))
             }
-            return await afterAction()
+            return await afterAction(settle: 250)
 
         case "type_text":
             let text = (a["text"] as? String) ?? ""
@@ -107,7 +107,13 @@ final class ActionExecutor {
             }
             guard isCurrent() else { return stopped() }
             await InputDriver.type(text, shouldContinue: isCurrent)
-            return await afterAction()
+            var outcome = await afterAction(settle: 200)
+            // Let the model check the text really landed, instead of assuming it did.
+            let probe = String(text.suffix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !probe.isEmpty, let value = (outcome.json["focused"] as? [String: String])?["value"] {
+                outcome.json["typed_text_visible"] = value.contains(probe)
+            }
+            return outcome
 
         case "press_keys":
             let keys = string(a, "keys")
@@ -120,7 +126,8 @@ final class ActionExecutor {
             if let unknown = InputDriver.press(combo: keys) {
                 return fail("Unknown key \"\(unknown)\". Use names like return, escape, tab, space, up, cmd, shift, option, ctrl, a-z, 0-9, f1-f12.")
             }
-            return await afterAction()
+            // Shortcuts like Cmd+N open windows and move focus; give the app time before the next step.
+            return await afterAction(settle: 400)
 
         case "scroll":
             let p = point(a, "x", "y", space)
@@ -134,7 +141,7 @@ final class ActionExecutor {
             default: (0, -amount)
             }
             guard isCurrent() else { return stopped() }
-            await withCursorRestored { InputDriver.scroll(at: p, dx: dx, dy: dy) }
+            await withCursorRestored(at: [p]) { InputDriver.scroll(at: p, dx: dx, dy: dy) }
             return await afterAction()
 
         case "drag":
@@ -142,7 +149,7 @@ final class ActionExecutor {
             hud.model.status = .acting("Dragging")
             await overlay.glide(to: from, duration: speed)
             guard isCurrent() else { return stopped() }
-            await withCursorRestored { await InputDriver.drag(from: from, to: to) }
+            await withCursorRestored(at: [from, to]) { await InputDriver.drag(from: from, to: to) }
             await overlay.glide(to: to, duration: 0)
             return await afterAction()
 
@@ -256,10 +263,16 @@ final class ActionExecutor {
 
     // MARK: Helpers
 
-    private func afterAction() async -> ToolOutcome {
-        try? await Task.sleep(for: .milliseconds(120))
+    /// Lets the UI settle, sends a fresh frame, and reports what now has focus.
+    private func afterAction(settle milliseconds: Int = 150) async -> ToolOutcome {
+        try? await Task.sleep(for: .milliseconds(milliseconds))
         await screen.captureSoon()
-        return ok()
+        var outcome = ok()
+        let focus = await Task.detached { UIElements.focusSummary() }.value
+        if !focus.isEmpty { outcome.json["focused"] = focus }
+        // No field values in the log: they can be private.
+        Log.info("after action: app \(focus["app"] ?? "?"), window \(focus["window"] ?? "?"), focused \(focus["role"] ?? "-")")
+        return outcome
     }
 
     private func ok() -> ToolOutcome {
@@ -270,14 +283,21 @@ final class ActionExecutor {
     private func cancelled() -> ToolOutcome { fail("The user cancelled this action.") }
 
     /// Clicks with the real cursor, then puts it back where the user left it.
-    private func withCursorRestored(_ body: () async -> Void) async {
+    private func withCursorRestored(at targets: [CGPoint], _ body: () async -> Void) async {
         let original = CGEvent(source: nil)?.location
         takeover.markOwnInput()
-        // The HUD is invisible to the model, so let its clicks pass through it.
+        // The model can't see our bar. If it sits over the target, take it away for the click:
+        // pass-through alone races the window server, which routes the event a little later.
+        let underBar = targets.contains { hud.covers($0) }
+        if underBar {
+            hud.stepAside()
+            try? await Task.sleep(for: .milliseconds(60))
+        }
         hud.setPassThrough(true)
-        defer { hud.setPassThrough(false) }
         await body()
-        try? await Task.sleep(for: .milliseconds(30))
+        try? await Task.sleep(for: .milliseconds(underBar ? 250 : 120))
+        hud.setPassThrough(false)
+        if underBar { hud.stepBack() }
         if let original { CGWarpMouseCursorPosition(original); CGAssociateMouseAndMouseCursorPosition(1) }
         takeover.markOwnInput()
     }
@@ -311,13 +331,29 @@ final class ActionExecutor {
         guard let match else { return fail("No app called \(name) found. Try Spotlight with press_keys cmd+space.") }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        let app: NSRunningApplication
         do {
-            _ = try await NSWorkspace.shared.openApplication(at: match, configuration: configuration)
+            app = try await NSWorkspace.shared.openApplication(at: match, configuration: configuration)
         } catch {
             return fail(error.localizedDescription)
         }
-        try? await Task.sleep(for: .milliseconds(500))
-        return await afterAction()
+        // Keys sent before the app is really in front go to whatever was there before.
+        // Wait (up to 4 s) until it is frontmost and has a window.
+        let pid = app.processIdentifier
+        let deadline = Date().addingTimeInterval(4)
+        var ready = false
+        while Date() < deadline {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+               await Task.detached(operation: { UIElements.hasWindow(pid: pid) }).value {
+                ready = true
+                break
+            }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { app.activate() }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        var outcome = await afterAction(settle: 250)
+        if !ready { outcome.json["warning"] = "\(app.localizedName ?? name) did not come to the front with a window yet; check before typing." }
+        return outcome
     }
 
     // MARK: Coordinates

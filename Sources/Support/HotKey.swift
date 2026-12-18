@@ -28,7 +28,8 @@ final class HotKey {
         }, 1, &spec, nil, &handler)
 
         let hotKeyID = EventHotKeyID(signature: OSType(0x474C4450), id: id) // "GLDP"
-        RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref)
+        let status = RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref)
+        Log.info("hotkey registered: status \(status)")
     }
 
     /// Control + Option + Space.

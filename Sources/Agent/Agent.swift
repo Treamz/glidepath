@@ -63,6 +63,7 @@ final class Agent {
 
     /// The global shortcut: open and start, or minimise.
     func toggle() {
+        Log.info("hotkey: HUD visible \(hud.isVisible), running \(running)")
         if hud.isVisible {
             hud.hide()
         } else {
@@ -75,7 +76,9 @@ final class Agent {
     func startSession() {
         guard !running else { return }
         let mode = settings.mode
+        Log.info("start \(mode.rawValue): screen \(CGPreflightScreenCaptureAccess()), accessibility \(AXIsProcessTrusted()), mic \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue), gemini key \(!settings.apiKey.isEmpty)")
         if let problem = readinessProblem(for: mode) {
+            Log.info("not ready: \(problem)")
             hud.model.status = .error(problem)
             settingsWindow.show()
             return
@@ -178,7 +181,13 @@ final class Agent {
         screen.start()
         startAudio { [weak self] audio in
             audio.onMicChunk = { chunk in
-                Task { @MainActor in self?.client?.sendAudio(chunk) }
+                Task { @MainActor in
+                    guard let self else { return }
+                    // Without echo cancellation the mic would hear Gemini's own voice from the
+                    // speakers and interrupt it, so hold the mic while it speaks.
+                    if self.audio?.echoCancellation == false, Date() < self.speakingUntil.addingTimeInterval(0.3) { return }
+                    self.client?.sendAudio(chunk)
+                }
             }
         }
     }

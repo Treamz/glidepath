@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum AgentStatus: Equatable {
@@ -25,7 +26,9 @@ struct PendingConfirmation: Equatable {
 
 @MainActor
 final class HUDModel: ObservableObject {
-    @Published var status: AgentStatus = .idle
+    @Published var status: AgentStatus = .idle {
+        didSet { if status != oldValue { Log.info("status: \(status.title)") } }
+    }
     @Published var userLine = ""
     @Published var modelLine = ""
     @Published var draft = ""
@@ -65,16 +68,30 @@ final class HUDController {
             panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             let host = NSHostingView(rootView: HUDView(model: model))
-            host.sizingOptions = [.preferredContentSize]
+            host.sizingOptions = []
             panel.contentView = host
             self.panel = panel
+            // Grow and shrink with the content while staying pinned to the top of the screen.
+            changes = model.objectWillChange
+                .debounce(for: .milliseconds(30), scheduler: RunLoop.main)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.place() } }
         }
-        guard let panel, let screen = NSScreen.main else { return }
-        let size = panel.contentView?.fittingSize ?? NSSize(width: 560, height: 160)
+        place()
+        panel?.orderFrontRegardless()
+        if let panel { Log.info("hud shown at \(panel.frame)") }
+    }
+
+    private var changes: AnyCancellable?
+
+    private func place() {
+        guard let panel, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        var size = panel.contentView?.fittingSize ?? .zero
+        // Before the first layout SwiftUI can report zero, which made an invisible window.
+        if size.width < 100 || size.height < 60 { size = NSSize(width: 584, height: 150) }
         let visible = screen.visibleFrame
         panel.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 8,
                               width: size.width, height: size.height), display: true)
-        panel.orderFrontRegardless()
     }
 
     func hide() { panel?.orderOut(nil) }
@@ -82,6 +99,19 @@ final class HUDController {
     func setPassThrough(_ value: Bool) {
         panel?.ignoresMouseEvents = value
     }
+
+    /// True if the bar covers this point (global screen points, top-left origin).
+    func covers(_ point: CGPoint) -> Bool {
+        guard let panel, panel.isVisible, let main = NSScreen.screens.first else { return false }
+        let f = panel.frame
+        // Cocoa frames start at the bottom-left of the main screen; CGEvent points at its top-left.
+        let topLeft = CGRect(x: f.minX, y: main.frame.maxY - f.maxY, width: f.width, height: f.height)
+        return topLeft.insetBy(dx: -6, dy: -6).contains(point)
+    }
+
+    /// Takes the bar off screen for a moment, so a click under it lands on the app.
+    func stepAside() { panel?.orderOut(nil) }
+    func stepBack() { panel?.orderFrontRegardless() }
 
     /// Gives keyboard focus back to the app underneath. Returns true if the HUD had it.
     @discardableResult

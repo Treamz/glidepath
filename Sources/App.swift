@@ -41,6 +41,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opening the app again (Finder, Spotlight, `open`) brings up Settings,
+    /// since the menu bar icon can hide behind the notch.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        agent.settingsWindow.show()
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         Settings.shared.flushKey()
         agent.endSession()

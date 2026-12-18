@@ -79,7 +79,7 @@ final class ScreenStreamer {
             config.showsCursor = true
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         } catch {
-            NSLog("Glidepath capture error: \(error.localizedDescription)")
+            Log.info("capture error: \(error.localizedDescription)")
             return nil
         }
     }

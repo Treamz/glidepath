@@ -56,7 +56,7 @@ final class SpeechInput: @unchecked Sendable {
                     }
                 }
             } catch {
-                NSLog("Glidepath speech error: \(error.localizedDescription)")
+                Log.info("speech error: \(error.localizedDescription)")
             }
         }
         try await analyzer.start(inputSequence: stream)
