@@ -51,20 +51,29 @@ final class ClaudeCodeBrain: ClaudeBrain {
         case .idle:
             state = .busy
             lastText = ""
-            Task { await self.deliver(text, fresh: true) }
+            runID += 1
+            messageInFlight = false
+            let id = runID
+            Task { await self.deliver(text, fresh: true, run: id) }
         }
     }
 
-    private func deliver(_ text: String, fresh: Bool) async {
+    /// Identifies the run a delivery belongs to; a cancelled run's delivery is dropped.
+    private var runID = 0
+    /// Whether Claude Code has the current run's message (so an interrupt will produce a result).
+    private var messageInFlight = false
+
+    private func deliver(_ text: String, fresh: Bool, run: Int) async {
         do {
             try await ensureProcess()
         } catch {
+            guard run == runID else { return }
             state = .idle
             pending.removeAll()
             onFinish(.failure(error))
             return
         }
-        guard state == .busy else { return } // cancelled while starting
+        guard run == runID, state == .busy else { return } // cancelled while starting
         var message = text
         if fresh {
             let screen = await context()
@@ -72,15 +81,23 @@ final class ClaudeCodeBrain: ClaudeBrain {
             if wasCancelled { note = "(The user stopped the previous task.)\n"; wasCancelled = false }
             message = "\(note)<screen>\n\(screen)\n</screen>\n\n\(text)"
         }
-        guard state == .busy else { return }
+        guard run == runID, state == .busy else { return }
+        messageInFlight = true
         write(["type": "user", "message": ["role": "user", "content": [["type": "text", "text": message]]]])
     }
 
     func cancel() {
         pending.removeAll()
         guard state == .busy else { return }
-        state = .interrupting
+        runID += 1
         wasCancelled = true
+        // Nothing reached Claude Code yet: there is no turn to interrupt.
+        guard messageInFlight else {
+            state = .idle
+            return
+        }
+        messageInFlight = false
+        state = .interrupting
         write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
         // If the turn doesn't wind down promptly, end the process; the next message starts a fresh one.
         interruptDeadline?.cancel()
@@ -209,6 +226,7 @@ final class ClaudeCodeBrain: ClaudeBrain {
         case .interrupting: finishInterruption()
         case .busy:
             state = .idle
+            messageInFlight = false
             pending.removeAll()
             let detail = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
             onFinish(.failure(ClaudeError(message: "Claude Code exited (\(status))\(detail.isEmpty ? "" : ": \(detail)")")))
@@ -256,10 +274,12 @@ final class ClaudeCodeBrain: ClaudeBrain {
                 if !pending.isEmpty, event["is_error"] as? Bool != true {
                     let next = pending.joined(separator: "\n")
                     pending.removeAll()
-                    Task { await self.deliver(next, fresh: false) }
+                    let id = runID
+                    Task { await self.deliver(next, fresh: false, run: id) }
                     return
                 }
                 state = .idle
+                messageInFlight = false
                 pending.removeAll()
                 if event["is_error"] as? Bool == true {
                     let message = event["result"] as? String ?? (event["subtype"] as? String ?? "error")

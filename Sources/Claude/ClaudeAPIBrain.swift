@@ -88,6 +88,7 @@ final class ClaudeAPIBrain: ClaudeBrain {
                 appendUser(results)
             }
             trimHistory()
+            additions.removeAll()
             isBusy = false
             runTask = nil
             onFinish(.success(finalText))
