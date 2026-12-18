@@ -9,6 +9,10 @@ built natively in Swift. Choose its brain:
 | **Claude** | The frontmost window read as text through Accessibility, plus a screenshot when needed | Speech is transcribed on your Mac, and replies are read aloud | Precise, multi-step work in ordinary apps |
 | **Hybrid** | Gemini watches and talks; it hands long tasks to Claude and tells you the result | Gemini | Both at once |
 
+![The five built-in mascots in each mood: idle, listening, thinking, acting, speaking, error](docs/mascots.png)
+
+An animated mascot lives in a corner of the screen. It flies to whatever the agent works on, shows what it hears and says in a speech bubble, and opens the controls when you click it. Pick a drop, cat, robot, ghost or owl in any colour, or use your own picture or GIF.
+
 Claude is reached either through **your own Claude Code** (your Pro or Max plan, no API key) or with an **Anthropic API key**.
 
 > Independent project. Not affiliated with OpenAI, Google or Anthropic.
@@ -34,8 +38,9 @@ Claude is reached either through **your own Claude Code** (your Pro or Max plan,
 ## Build
 
 ```sh
+cp Config/Local.example.xcconfig Config/Local.xcconfig   # put your Apple team ID in it
 xcodegen generate
-open Glidepath.xcodeproj   # set your own signing team, then Run
+open Glidepath.xcodeproj                                 # then Run
 ```
 
 Signing with a stable identity matters: macOS ties the Screen Recording and Accessibility

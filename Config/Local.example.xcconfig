@@ -1,0 +1,4 @@
+// Copy to Config/Local.xcconfig and fill in your Apple team ID
+// (Xcode → Settings → Accounts, or developer.apple.com → Membership).
+// A stable signing identity keeps macOS permissions across rebuilds.
+DEVELOPMENT_TEAM = YOURTEAMID

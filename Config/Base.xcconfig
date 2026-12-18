@@ -1,0 +1,3 @@
+// Shared build settings. Put your own signing team in Config/Local.xcconfig
+// (copy Config/Local.example.xcconfig); that file is not committed.
+#include? "Local.xcconfig"
