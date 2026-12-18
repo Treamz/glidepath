@@ -1,0 +1,44 @@
+import AppKit
+
+@main
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var agent: Agent!
+    private var hotKey: HotKey?
+    private var statusItem: NSStatusItem?
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        agent = Agent()
+        hotKey = HotKey.defaultToggle { [weak self] in self?.agent.toggle() }
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Glidepath")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open Glidepath  ⌃⌥Space", action: #selector(open), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Stop Task", action: #selector(stopTask), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "End Session", action: #selector(endSession), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Glidepath", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+
+        if Settings.shared.apiKey.isEmpty || !CGPreflightScreenCaptureAccess() {
+            agent.settingsWindow.show()
+        }
+    }
+
+    @objc private func open() { if !agent.hud.isVisible { agent.toggle() } }
+    @objc private func stopTask() { agent.stopTask() }
+    @objc private func endSession() { agent.endSession() }
+    @objc private func settings() { agent.settingsWindow.show() }
+}

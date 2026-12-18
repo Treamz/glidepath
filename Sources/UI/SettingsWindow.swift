@@ -1,0 +1,89 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+import SwiftUI
+
+@MainActor
+final class SettingsWindowController {
+    private var window: NSWindow?
+
+    func show() {
+        if window == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Glidepath Settings"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: SettingsView(settings: .shared))
+            window.center()
+            self.window = window
+        }
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+private struct SettingsView: View {
+    @ObservedObject var settings: Settings
+    @State private var refresh = 0
+
+    var body: some View {
+        Form {
+            Section("Gemini") {
+                SecureField("API key", text: $settings.apiKey)
+                Text("Get one at aistudio.google.com/apikey. Stored in your Keychain.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("Model", text: $settings.model)
+                TextField("Voice (blank = default)", text: $settings.voice)
+            }
+            Section("Behaviour") {
+                Picker("Action speed", selection: $settings.actionSpeed) {
+                    ForEach(ActionSpeed.allCases) { Text($0.title).tag($0) }
+                }
+                Stepper("Pause before sending or deleting: \(Int(settings.confirmSeconds)) s",
+                        value: $settings.confirmSeconds, in: 1...10, step: 1)
+                VStack(alignment: .leading) {
+                    Text("Custom instructions")
+                    TextEditor(text: $settings.customInstructions)
+                        .font(.system(size: 12))
+                        .frame(height: 80)
+                }
+            }
+            Section("Permissions") {
+                permissionRow("Screen Recording", granted: CGPreflightScreenCaptureAccess()) {
+                    CGRequestScreenCaptureAccess()
+                    open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                }
+                permissionRow("Accessibility (click and type)", granted: AXIsProcessTrusted()) {
+                    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                    AXIsProcessTrustedWithOptions(options)
+                    open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                }
+                permissionRow("Microphone", granted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized) {
+                    AVCaptureDevice.requestAccess(for: .audio) { _ in }
+                }
+                Button("Recheck") { refresh += 1 }
+            }
+            .id(refresh)
+            Section {
+                Text("Shortcut: Control + Option + Space opens Glidepath. Esc twice stops a task. Moving your mouse pauses it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 560)
+    }
+
+    private func permissionRow(_ title: String, granted: Bool, request: @escaping () -> Void) -> some View {
+        HStack {
+            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(granted ? .green : .secondary)
+            Text(title)
+            Spacer()
+            if !granted { Button("Allow…", action: request) }
+        }
+    }
+
+    private func open(_ url: String) {
+        if let url = URL(string: url) { NSWorkspace.shared.open(url) }
+    }
+}

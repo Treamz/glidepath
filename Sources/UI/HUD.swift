@@ -1,0 +1,211 @@
+import AppKit
+import SwiftUI
+
+enum AgentStatus: Equatable {
+    case idle, connecting, listening, thinking, acting(String), speaking, paused(String), error(String)
+
+    var title: String {
+        switch self {
+        case .idle: "Off"
+        case .connecting: "Connecting…"
+        case .listening: "Listening"
+        case .thinking: "Thinking"
+        case .acting(let what): what
+        case .speaking: "Speaking"
+        case .paused(let why): why
+        case .error(let message): message
+        }
+    }
+}
+
+struct PendingConfirmation: Equatable {
+    var summary: String
+    var secondsLeft: Int
+}
+
+@MainActor
+final class HUDModel: ObservableObject {
+    @Published var status: AgentStatus = .idle
+    @Published var userLine = ""
+    @Published var modelLine = ""
+    @Published var draft = ""
+    @Published var micMuted = false
+    @Published var level: Float = 0
+    @Published var confirmation: PendingConfirmation?
+    @Published var expanded = false
+
+    var onSubmit: (String) -> Void = { _ in }
+    var onStop: () -> Void = {}
+    var onToggleMic: () -> Void = {}
+    var onClose: () -> Void = {}
+    var onConfirmNow: () -> Void = {}
+    var onCancelConfirm: () -> Void = {}
+    var onSettings: () -> Void = {}
+}
+
+/// The floating bar at the top centre of the screen.
+@MainActor
+final class HUDController {
+    let model = HUDModel()
+    private var panel: NSPanel?
+
+    var isVisible: Bool { panel?.isVisible ?? false }
+
+    func show() {
+        if panel == nil {
+            let panel = KeyablePanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 160),
+                                     styleMask: [.nonactivatingPanel, .borderless],
+                                     backing: .buffered, defer: false)
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.level = .statusBar
+            panel.isMovableByWindowBackground = true
+            panel.hidesOnDeactivate = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            let host = NSHostingView(rootView: HUDView(model: model))
+            host.sizingOptions = [.preferredContentSize]
+            panel.contentView = host
+            self.panel = panel
+        }
+        guard let panel, let screen = NSScreen.main else { return }
+        let size = panel.contentView?.fittingSize ?? NSSize(width: 560, height: 160)
+        let visible = screen.visibleFrame
+        panel.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 8,
+                              width: size.width, height: size.height), display: true)
+        panel.orderFrontRegardless()
+    }
+
+    func hide() { panel?.orderOut(nil) }
+
+    func setPassThrough(_ value: Bool) {
+        panel?.ignoresMouseEvents = value
+    }
+
+    /// Gives keyboard focus back to the app underneath. Returns true if the HUD had it.
+    @discardableResult
+    func yieldFocus() -> Bool {
+        guard let panel, panel.isKeyWindow || NSApp.isActive else { return false }
+        panel.makeFirstResponder(nil)
+        panel.resignKey()
+        NSApp.deactivate()
+        return true
+    }
+}
+
+private final class KeyablePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+private struct HUDView: View {
+    @ObservedObject var model: HUDModel
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                StatusOrb(status: model.status, level: model.level)
+                Text(model.status.title)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                iconButton(model.micMuted ? "mic.slash.fill" : "mic.fill",
+                           help: model.micMuted ? "Unmute" : "Mute", tint: model.micMuted ? .red : .primary) { model.onToggleMic() }
+                iconButton("gearshape", help: "Settings") { model.onSettings() }
+                Button(action: model.onStop) {
+                    Text("Stop").font(.system(size: 12, weight: .bold))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(Capsule().fill(Color.red.opacity(0.85)))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .help("Stop the current task (Esc twice)")
+                iconButton("xmark", help: "End session and hide") { model.onClose() }
+            }
+
+            if let confirm = model.confirmation {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
+                    Text("\(confirm.summary) — in \(confirm.secondsLeft)s")
+                        .font(.system(size: 12, weight: .medium)).lineLimit(2)
+                    Spacer()
+                    Button("Cancel", action: model.onCancelConfirm).keyboardShortcut(.cancelAction)
+                    Button("Do it now", action: model.onConfirmNow).keyboardShortcut(.defaultAction)
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.15)))
+            }
+
+            if !model.userLine.isEmpty || !model.modelLine.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !model.userLine.isEmpty {
+                        Text(model.userLine).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if !model.modelLine.isEmpty {
+                        Text(model.modelLine).font(.system(size: 13, weight: .medium)).lineLimit(3)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            TextField("Say it, or type here and press Return", text: $model.draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.06)))
+                .focused($fieldFocused)
+                .onSubmit {
+                    let text = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    model.onSubmit(text)
+                    model.draft = ""
+                }
+        }
+        .padding(14)
+        .frame(width: 560)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.25), radius: 18, y: 6)
+        )
+        .padding(12)
+    }
+
+    private func iconButton(_ symbol: String, help: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Color.primary.opacity(0.07)))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+private struct StatusOrb: View {
+    let status: AgentStatus
+    let level: Float
+
+    private var color: Color {
+        switch status {
+        case .idle: .gray
+        case .connecting, .thinking: .yellow
+        case .listening: .green
+        case .acting: .blue
+        case .speaking: .purple
+        case .paused: .orange
+        case .error: .red
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(color.opacity(0.25))
+                .frame(width: 22, height: 22)
+                .scaleEffect(1 + CGFloat(status == .listening ? level : 0) * 0.8)
+                .animation(.easeOut(duration: 0.12), value: level)
+            Circle().fill(color).frame(width: 10, height: 10)
+        }
+        .frame(width: 26, height: 26)
+    }
+}
