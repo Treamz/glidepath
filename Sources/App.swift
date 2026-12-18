@@ -37,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        Settings.shared.flushKey()
+        agent.endSession()
+    }
+
     @objc private func open() { if !agent.hud.isVisible { agent.toggle() } }
     @objc private func stopTask() { agent.stopTask() }
     @objc private func endSession() { agent.endSession() }

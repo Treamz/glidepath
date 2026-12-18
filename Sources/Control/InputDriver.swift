@@ -97,23 +97,33 @@ enum InputDriver {
     /// Presses a combo like "cmd+shift+t", "return", "escape", "cmd+space".
     /// Returns nil on success or the part it could not understand.
     static func press(combo: String) -> String? {
+        switch parse(combo) {
+        case .failure(let bad): return bad.part
+        case .success(let parsed): pressKey(parsed.keyCode, flags: parsed.flags); return nil
+        }
+    }
+
+    struct Combo { let flags: CGEventFlags; let keyCode: UInt16 }
+    struct BadKey: Error { let part: String }
+
+    /// The one parser for key combos, shared with the safety guard.
+    static func parse(_ combo: String) -> Result<Combo, BadKey> {
         var flags: CGEventFlags = []
         var keyCode: UInt16?
         for raw in combo.lowercased().split(separator: "+").map({ $0.trimmingCharacters(in: .whitespaces) }) {
             switch raw {
-            case "cmd", "command", "meta", "super", "⌘": flags.insert(.maskCommand)
+            case "cmd", "command", "meta", "super", "win", "⌘": flags.insert(.maskCommand)
             case "shift", "⇧": flags.insert(.maskShift)
             case "alt", "option", "opt", "⌥": flags.insert(.maskAlternate)
             case "ctrl", "control", "⌃": flags.insert(.maskControl)
             case "fn": flags.insert(.maskSecondaryFn)
             default:
-                guard let code = KeyCodes.code(for: raw) else { return raw }
+                guard let code = KeyCodes.code(for: raw) else { return .failure(BadKey(part: raw)) }
                 keyCode = code
             }
         }
-        guard let keyCode else { return combo }
-        pressKey(keyCode, flags: flags)
-        return nil
+        guard let keyCode else { return .failure(BadKey(part: combo)) }
+        return .success(Combo(flags: flags, keyCode: keyCode))
     }
 }
 

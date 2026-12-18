@@ -35,12 +35,21 @@ final class Settings: ObservableObject {
     @Published var apiKey: String { didSet { scheduleKeyWrite() } }
     private var keyWrite: Task<Void, Never>?
 
+    /// Writes a pending key change right away, for quitting.
+    func flushKey() {
+        guard let keyWrite else { return }
+        keyWrite.cancel()
+        self.keyWrite = nil
+        Keychain.write(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "gemini-api-key")
+    }
+
     /// Write to the Keychain once typing pauses, not on every keystroke.
     private func scheduleKeyWrite() {
         keyWrite?.cancel()
         keyWrite = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             guard let self, !Task.isCancelled else { return }
+            self.keyWrite = nil
             Keychain.write(self.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "gemini-api-key")
         }
     }

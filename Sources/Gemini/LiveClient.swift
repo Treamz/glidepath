@@ -148,7 +148,7 @@ final class LiveClient {
             Task { @MainActor in
                 guard let self, self.task === task else { return }
                 if let failure {
-                    self.handleClose(reason: closeReason ?? "\(failure) (code \(closeCode))")
+                    self.handleClose(reason: closeReason ?? "\(failure) (code \(closeCode))", code: closeCode)
                     return
                 }
                 if let payload,
@@ -160,15 +160,16 @@ final class LiveClient {
         }
     }
 
-    private func handleClose(reason: String) {
+    private func handleClose(reason: String, code: Int) {
         let wasSetUp = isSetUp
         task = nil
         isSetUp = false
         if closedByUs { return }
         // A connection that lived a while was healthy; start the retry count over.
         if let setupAt, Date().timeIntervalSince(setupAt) > 60 { reconnects = 0 }
-        // A handle the server rejected before setup is stale; don't keep retrying it.
-        if !wasSetUp { resumeHandle = nil }
+        // The server refusing the setup (invalid argument / policy) means the handle is stale.
+        // A network error (no close code) keeps it: the next retry may well get through.
+        if !wasSetUp, code == 1007 || code == 1008 { resumeHandle = nil }
         // Reconnect into the same conversation when the server resets the socket.
         if resumeHandle != nil, reconnects < 4 {
             reconnects += 1

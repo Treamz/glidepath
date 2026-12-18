@@ -87,9 +87,31 @@ final class HUDController {
     func yieldFocus() -> Bool {
         guard let panel, panel.isKeyWindow || NSApp.isActive else { return false }
         panel.makeFirstResponder(nil)
-        panel.resignKey()
-        NSApp.deactivate()
+        // A non-activating panel can hold key focus while another app is frontmost;
+        // ordering it out and back in drops that.
+        if panel.isKeyWindow {
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
+        if NSApp.isActive {
+            if let previous = lastOtherApp, !previous.isTerminated { previous.activate() } else { NSApp.deactivate() }
+        }
         return true
+    }
+
+    /// The last app other than ours to be frontmost, to hand focus back to.
+    private var lastOtherApp: NSRunningApplication?
+    private var activationObserver: NSObjectProtocol?
+
+    init() {
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { self?.lastOtherApp = app }
+            }
+        }
     }
 }
 

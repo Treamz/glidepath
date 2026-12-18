@@ -26,6 +26,9 @@ final class Agent {
     private var stopLatched = false
     /// Calls the server withdrew; they get no response.
     private var cancelledIDs: Set<String> = []
+    private var queuedIDs: Set<String> = []
+    private var currentCallID: String?
+    private var awaitingTurnAfterStop = false
     private var turnToken = 0
 
     init() {
@@ -75,7 +78,7 @@ final class Agent {
         takeover.start()
 
         let client = LiveClient(config: .init(
-            apiKey: settings.apiKey,
+            apiKey: settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
             model: settings.model,
             voice: settings.voice,
             systemInstruction: ToolCatalog.systemInstruction(custom: settings.customInstructions),
@@ -103,7 +106,10 @@ final class Agent {
         actionQueue?.cancel()
         actionQueue = nil
         cancelledIDs.removeAll()
+        queuedIDs.removeAll()
+        currentCallID = nil
         stopLatched = false
+        awaitingTurnAfterStop = false
         running = false
         screen.stop()
         audio?.stop()
@@ -160,7 +166,9 @@ final class Agent {
             speakingUntil = max(speakingUntil, Date()) + seconds
             if case .acting = hud.model.status {} else { hud.model.status = .speaking }
         case .userTranscript(let text):
-            stopLatched = false
+            // Speech that overlaps the Stop itself ("stop!") must not unlatch it;
+            // only speech after the model has closed that turn does.
+            if !awaitingTurnAfterStop { stopLatched = false }
             if hud.model.status == .speaking || hud.model.status == .listening { hud.model.modelLine = "" }
             hud.model.userLine = appendLine(hud.model.userLine, text)
         case .modelTranscript(let text):
@@ -171,6 +179,7 @@ final class Agent {
             hud.model.status = .listening
         case .turnComplete:
             hud.model.userLine = ""
+            awaitingTurnAfterStop = false
             turnToken += 1
             let token = turnToken
             let remaining = speakingUntil.timeIntervalSinceNow
@@ -181,9 +190,13 @@ final class Agent {
         case .toolCalls(let calls):
             enqueue(calls)
         case .toolCancelled(let ids):
-            cancelledIDs.formUnion(ids)
-            epoch += 1
-            resolveConfirmation(false)
+            // Only abort the action in progress if it is one of the withdrawn calls.
+            let pending = Set(ids).intersection(queuedIDs)
+            cancelledIDs.formUnion(pending)
+            if let current = currentCallID, pending.contains(current) {
+                epoch += 1
+                resolveConfirmation(false)
+            }
         case .closed(let reason, let willReconnect):
             if willReconnect {
                 hud.model.status = .connecting
@@ -222,6 +235,7 @@ final class Agent {
         guard running else { return }
         epoch += 1
         stopLatched = true
+        awaitingTurnAfterStop = true
         resolveConfirmation(false)
         audio?.flushPlayback()
         speakingUntil = .distantPast
@@ -236,21 +250,27 @@ final class Agent {
     private func enqueue(_ calls: [ToolCall]) {
         let previous = actionQueue
         let startEpoch = epoch
+        // Answers go to the session that asked, never to one opened later.
+        let owner = client
+        queuedIDs.formUnion(calls.map(\.id))
         actionQueue = Task { [weak self] in
             await previous?.value
             guard let self else { return }
             var responses: [[String: Any]] = []
             for call in calls {
                 let result: [String: Any]
-                if self.stopLatched || self.epoch != startEpoch {
+                if self.stopLatched || self.epoch != startEpoch || self.cancelledIDs.contains(call.id) {
                     result = self.stopped()
                 } else {
+                    self.currentCallID = call.id
                     result = await self.run(call, epoch: startEpoch)
+                    self.currentCallID = nil
                 }
+                self.queuedIDs.remove(call.id)
                 if self.cancelledIDs.remove(call.id) != nil { continue }
                 responses.append(["id": call.id, "name": call.name, "response": result])
             }
-            self.client?.sendToolResponses(responses)
+            if let owner, owner === self.client { owner.sendToolResponses(responses) }
             if self.running {
                 switch self.hud.model.status {
                 case .acting, .paused: self.hud.model.status = .listening
