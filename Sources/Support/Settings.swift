@@ -22,6 +22,31 @@ enum ActionSpeed: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Who does the thinking.
+enum BrainMode: String, CaseIterable, Identifiable, Sendable {
+    case gemini, claude, hybrid
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .gemini: "Gemini Live — sees video, talks"
+        case .claude: "Claude — reads the window as text"
+        case .hybrid: "Hybrid — Gemini talks, Claude does long tasks"
+        }
+    }
+}
+
+/// How Glidepath reaches Claude.
+enum ClaudeTransport: String, CaseIterable, Identifiable, Sendable {
+    case claudeCode, api
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .claudeCode: "My Claude Code (Pro/Max plan)"
+        case .api: "Anthropic API key"
+        }
+    }
+}
+
 @MainActor
 final class Settings: ObservableObject {
     static let shared = Settings()
@@ -32,15 +57,43 @@ final class Settings: ObservableObject {
     @Published var customInstructions: String { didSet { defaults.set(customInstructions, forKey: "customInstructions") } }
     @Published var actionSpeed: ActionSpeed { didSet { defaults.set(actionSpeed.rawValue, forKey: "actionSpeed") } }
     @Published var confirmSeconds: Double { didSet { defaults.set(confirmSeconds, forKey: "confirmSeconds") } }
+    @Published var mode: BrainMode { didSet { defaults.set(mode.rawValue, forKey: "mode") } }
+    @Published var claudeTransport: ClaudeTransport { didSet { defaults.set(claudeTransport.rawValue, forKey: "claudeTransport") } }
+    /// Model ID for the API, like claude-sonnet-5-5.
+    @Published var claudeModel: String { didSet { defaults.set(claudeModel, forKey: "claudeModel") } }
+    /// Model alias for Claude Code, like sonnet, haiku or opus.
+    @Published var claudeCodeModel: String { didSet { defaults.set(claudeCodeModel, forKey: "claudeCodeModel") } }
+    @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
+    /// Blank = the system language.
+    @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
+    @Published var anthropicKey: String { didSet { scheduleAnthropicWrite() } }
+    private var anthropicWrite: Task<Void, Never>?
+
+    private func scheduleAnthropicWrite() {
+        anthropicWrite?.cancel()
+        anthropicWrite = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, !Task.isCancelled else { return }
+            self.anthropicWrite = nil
+            Keychain.write(self.anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "anthropic-api-key")
+        }
+    }
+
     @Published var apiKey: String { didSet { scheduleKeyWrite() } }
     private var keyWrite: Task<Void, Never>?
 
     /// Writes a pending key change right away, for quitting.
     func flushKey() {
-        guard let keyWrite else { return }
-        keyWrite.cancel()
-        self.keyWrite = nil
-        Keychain.write(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "gemini-api-key")
+        if let keyWrite {
+            keyWrite.cancel()
+            self.keyWrite = nil
+            Keychain.write(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "gemini-api-key")
+        }
+        if let anthropicWrite {
+            anthropicWrite.cancel()
+            self.anthropicWrite = nil
+            Keychain.write(anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "anthropic-api-key")
+        }
     }
 
     /// Write to the Keychain once typing pauses, not on every keystroke.
@@ -61,6 +114,15 @@ final class Settings: ObservableObject {
         actionSpeed = ActionSpeed(rawValue: defaults.string(forKey: "actionSpeed") ?? "") ?? .balanced
         let seconds = defaults.double(forKey: "confirmSeconds")
         confirmSeconds = seconds > 0 ? seconds : 3
+        mode = BrainMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .gemini
+        claudeTransport = ClaudeTransport(rawValue: defaults.string(forKey: "claudeTransport") ?? "") ?? .claudeCode
+        claudeModel = defaults.string(forKey: "claudeModel") ?? "claude-sonnet-5-5"
+        claudeCodeModel = defaults.string(forKey: "claudeCodeModel") ?? "sonnet"
+        speakReplies = defaults.object(forKey: "speakReplies") as? Bool ?? true
+        speechLocale = defaults.string(forKey: "speechLocale") ?? ""
+        anthropicKey = Keychain.read(account: "anthropic-api-key")
+            ?? ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"]
+            ?? ""
         apiKey = Keychain.read(account: "gemini-api-key")
             ?? ProcessInfo.processInfo.environment["GEMINI_API_KEY"]
             ?? ""

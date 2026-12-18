@@ -9,7 +9,7 @@ final class SettingsWindowController {
 
     func show() {
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 760),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Glidepath Settings"
             window.isReleasedWhenClosed = false
@@ -28,6 +28,30 @@ private struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("Mode") {
+                Picker("Brain", selection: $settings.mode) {
+                    ForEach(BrainMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                Text("Applies to the next session.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Claude") {
+                Picker("Connect through", selection: $settings.claudeTransport) {
+                    ForEach(ClaudeTransport.allCases) { Text($0.title).tag($0) }
+                }
+                if settings.claudeTransport == .api {
+                    SecureField("Anthropic API key", text: $settings.anthropicKey)
+                    TextField("Model", text: $settings.claudeModel)
+                } else {
+                    TextField("Model (sonnet, haiku, opus)", text: $settings.claudeCodeModel)
+                    Text(ClaudeCodeBrain.findClaude() == nil
+                         ? "Claude Code not found. Install it and sign in once in Terminal."
+                         : "Uses your signed-in Claude Code. Built-in tools are off; it only gets Glidepath's screen tools.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Read Claude's replies aloud", isOn: $settings.speakReplies)
+                TextField("Speech language (blank = system, e.g. ru-RU)", text: $settings.speechLocale)
+            }
             Section("Gemini") {
                 SecureField("API key", text: $settings.apiKey)
                 Text("Get one at aistudio.google.com/apikey. Stored in your Keychain.")
@@ -70,7 +94,7 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 560)
+        .frame(width: 560, height: 760)
     }
 
     private func permissionRow(_ title: String, granted: Bool, request: @escaping () -> Void) -> some View {

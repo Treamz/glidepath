@@ -2,7 +2,7 @@ name: Glidepath
 options:
   bundleIdPrefix: me.treamz
   deploymentTarget:
-    macOS: "15.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -26,8 +26,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
-        LSMinimumSystemVersion: "15.0"
+        LSMinimumSystemVersion: "26.0"
         NSMicrophoneUsageDescription: Glidepath listens to your voice so you can tell it what to do on your Mac.
+        NSSpeechRecognitionUsageDescription: Glidepath turns your speech into text on this Mac for Claude.
         NSHumanReadableCopyright: MIT License
     entitlements:
       path: Sources/Glidepath.entitlements

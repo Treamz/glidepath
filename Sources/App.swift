@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 @main
 @MainActor
@@ -32,7 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
 
-        if Settings.shared.apiKey.isEmpty || !CGPreflightScreenCaptureAccess() {
+        let s = Settings.shared
+        if (s.mode != .claude && s.apiKey.isEmpty) || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() {
             agent.settingsWindow.show()
         }
     }

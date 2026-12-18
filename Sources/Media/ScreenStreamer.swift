@@ -34,6 +34,8 @@ final class ScreenStreamer {
 
     /// Send a fresh frame now, for right after an action changed the screen.
     func captureSoon() async {
+        // Only while streaming to Gemini; Claude takes screenshots on request instead.
+        guard timer != nil else { return }
         // Keep at least half a second between frames: the model takes about 1 FPS.
         let wait = 0.5 - Date().timeIntervalSince(lastCaptureAt)
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
@@ -54,6 +56,12 @@ final class ScreenStreamer {
         lastFrame = jpeg
         lastSentAt = Date()
         onFrame(jpeg)
+    }
+
+    /// One JPEG of the main display, without our own windows.
+    static func snapshot(maxSide: CGFloat) async -> Data? {
+        guard let image = await grab(maxSide: maxSide) else { return nil }
+        return jpeg(image)
     }
 
     private static func grab(maxSide: CGFloat) async -> CGImage? {

@@ -21,12 +21,14 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>15.0</string>
+	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT License</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Glidepath listens to your voice so you can tell it what to do on your Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Glidepath turns your speech into text on this Mac for Claude.</string>
 </dict>
 </plist>

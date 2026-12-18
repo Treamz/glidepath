@@ -1,0 +1,377 @@
+import AppKit
+import ApplicationServices
+
+/// What a tool hands back: JSON for the model, and a picture for Claude's screenshot tool.
+struct ToolOutcome: @unchecked Sendable {
+    var json: [String: Any]
+    var imageJPEG: Data? = nil
+
+    var isError: Bool { json["error"] != nil }
+
+    var jsonString: String {
+        guard let data = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+}
+
+/// Runs tool calls on the Mac for whichever brain asked: Gemini, Claude, or both in turn.
+@MainActor
+final class ActionExecutor {
+    private let hud: HUDController
+    private let overlay: OverlayController
+    private let screen: ScreenStreamer
+    private let takeover: TakeoverMonitor
+    private let settings = Settings.shared
+    private var confirmContinuation: CheckedContinuation<Bool, Never>?
+
+    init(hud: HUDController, overlay: OverlayController, screen: ScreenStreamer, takeover: TakeoverMonitor) {
+        self.hud = hud
+        self.overlay = overlay
+        self.screen = screen
+        self.takeover = takeover
+    }
+
+    // MARK: Running a tool
+
+    /// `isCurrent` turns false when the user presses Stop; long actions check it between steps.
+    func execute(_ name: String, _ a: [String: Any], space: CoordinateSpace,
+                 isCurrent: @escaping @MainActor () -> Bool) async -> ToolOutcome {
+        let speed = settings.actionSpeed.travel
+        let needsAX = ["click", "type_text", "press_keys", "scroll", "drag"].contains(name)
+        if needsAX, !AXIsProcessTrusted() {
+            return fail("Glidepath has no Accessibility permission, so it cannot click or type. Show the user instead, and tell them to allow it in Settings.")
+        }
+        if needsAX, let refusal = await waitForUserToLetGo(isCurrent) { return refusal }
+        if name == "type_text" || name == "press_keys", hud.yieldFocus() {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+
+        switch name {
+        case "point_at":
+            let p = point(a, "x", "y", space)
+            hud.model.status = .acting("Pointing")
+            await overlay.glide(to: p, label: string(a, "label"), duration: max(speed, 0.15))
+            return ok()
+
+        case "annotate":
+            let center = point(a, "x", "y", space)
+            let size = self.size(a, space)
+            let kind: Annotation.Kind = switch string(a, "kind") {
+            case "box": .box
+            case "arrow": .arrow
+            case "note": .note
+            default: .circle
+            }
+            var from: CGPoint?
+            if kind == .arrow {
+                from = a["from_x"] != nil ? point(a, "from_x", "from_y", space) : CGPoint(x: center.x - 140, y: center.y - 100)
+            }
+            overlay.add(Annotation(kind: kind, rect: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                                            width: size.width, height: size.height),
+                                   from: from, text: string(a, "text")))
+            return ok()
+
+        case "clear_annotations":
+            overlay.clear()
+            return ok()
+
+        case "click":
+            let p = point(a, "x", "y", space)
+            let label = string(a, "label")
+            hud.model.status = .acting(label.isEmpty ? "Clicking" : "Clicking \(label)")
+            await overlay.glide(to: p, label: label, duration: speed)
+            if bool(a, "irreversible"), !(await confirm(string(a, "summary", fallback: label.isEmpty ? "Click" : label), isCurrent)) {
+                return cancelled()
+            }
+            guard isCurrent() else { return stopped() }
+            overlay.tap()
+            await withCursorRestored {
+                InputDriver.click(at: p, right: string(a, "button") == "right", count: integer(a, "clicks", 1))
+            }
+            return await afterAction()
+
+        case "type_text":
+            let text = (a["text"] as? String) ?? ""
+            hud.model.status = .acting("Typing")
+            let risky = bool(a, "irreversible") || (Guard.frontmostIsTerminal && text.contains("\n"))
+            if risky, !(await confirm(string(a, "summary", fallback: "Type and send: \(text.prefix(60))"), isCurrent)) {
+                return cancelled()
+            }
+            guard isCurrent() else { return stopped() }
+            await InputDriver.type(text, shouldContinue: isCurrent)
+            return await afterAction()
+
+        case "press_keys":
+            let keys = string(a, "keys")
+            hud.model.status = .acting("Pressing \(keys)")
+            let risky = bool(a, "irreversible") || Guard.keysNeedConfirmation(keys)
+            if risky, !(await confirm(string(a, "summary", fallback: "Press \(keys)"), isCurrent)) {
+                return cancelled()
+            }
+            guard isCurrent() else { return stopped() }
+            if let unknown = InputDriver.press(combo: keys) {
+                return fail("Unknown key \"\(unknown)\". Use names like return, escape, tab, space, up, cmd, shift, option, ctrl, a-z, 0-9, f1-f12.")
+            }
+            return await afterAction()
+
+        case "scroll":
+            let p = point(a, "x", "y", space)
+            let amount = Int32(max(1, min(30, integer(a, "amount", 5))))
+            hud.model.status = .acting("Scrolling")
+            await overlay.glide(to: p, duration: speed / 2)
+            let (dx, dy): (Int32, Int32) = switch string(a, "direction") {
+            case "up": (0, amount)
+            case "left": (amount, 0)
+            case "right": (-amount, 0)
+            default: (0, -amount)
+            }
+            guard isCurrent() else { return stopped() }
+            await withCursorRestored { InputDriver.scroll(at: p, dx: dx, dy: dy) }
+            return await afterAction()
+
+        case "drag":
+            let from = point(a, "from_x", "from_y", space), to = point(a, "to_x", "to_y", space)
+            hud.model.status = .acting("Dragging")
+            await overlay.glide(to: from, duration: speed)
+            guard isCurrent() else { return stopped() }
+            await withCursorRestored { await InputDriver.drag(from: from, to: to) }
+            await overlay.glide(to: to, duration: 0)
+            return await afterAction()
+
+        case "open_app":
+            let appName = string(a, "name")
+            guard !appName.isEmpty else { return fail("Give the app's name.") }
+            hud.model.status = .acting("Opening \(appName)")
+            return await openApp(named: appName)
+
+        case "open_url":
+            var raw = string(a, "url")
+            if !raw.contains("://") { raw = "https://" + raw }
+            guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+                return fail("Only http and https addresses can be opened.")
+            }
+            hud.model.status = .acting("Opening \(url.host() ?? raw)")
+            // A long query string is how injected instructions would smuggle data out.
+            if (url.query()?.count ?? 0) > 200, !(await confirm("Open \(url.host() ?? "") with a long address", isCurrent)) {
+                return cancelled()
+            }
+            guard isCurrent() else { return stopped() }
+            NSWorkspace.shared.open(url)
+            try? await Task.sleep(for: .milliseconds(600))
+            return await afterAction()
+
+        case "list_ui_elements":
+            guard AXIsProcessTrusted() else { return fail("No Accessibility permission; use what you can see instead.") }
+            let query = string(a, "query")
+            hud.model.status = .acting("Reading the window")
+            let (app, elements) = await Self.readElements(query: query)
+            let list = elements.map { e -> [String: Any] in
+                let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
+                return ["role": e.role, "label": e.label, "x": Int(c.x.rounded()), "y": Int(c.y.rounded())]
+            }
+            return ToolOutcome(json: ["frontmost_app": app, "count": list.count, "elements": list])
+
+        case "screenshot":
+            hud.model.status = .acting("Looking")
+            guard let jpeg = await ScreenStreamer.snapshot(maxSide: CoordinateSpace.claudeMaxSide) else {
+                return fail("Could not capture the screen. Is Screen Recording allowed?")
+            }
+            var outcome = ok()
+            outcome.imageJPEG = jpeg
+            return outcome
+
+        case "wait":
+            let seconds = max(0.3, min(5, double(a, "seconds", 1)))
+            try? await Task.sleep(for: .seconds(seconds))
+            await screen.captureSoon()
+            return ok()
+
+        default:
+            return fail("Unknown tool \(name)")
+        }
+    }
+
+    // MARK: Screen as text, for Claude
+
+    /// The frontmost window as compact lines Claude can act on without a picture.
+    func screenContext(space: CoordinateSpace) async -> String {
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"
+        guard AXIsProcessTrusted() else { return "Frontmost app: \(front). (No Accessibility permission, so no element list.)" }
+        let (app, elements) = await Self.readElements(query: "", limit: 150)
+        let b = screenBounds
+        let size = toSpace(CGPoint(x: b.maxX, y: b.maxY), space)
+        var lines = ["Frontmost app: \(app.isEmpty ? front : app). Screen is \(Int(size.x))x\(Int(size.y)) in your coordinates."]
+        for e in elements {
+            let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
+            lines.append("\(e.role) \"\(e.label)\" at (\(Int(c.x.rounded())), \(Int(c.y.rounded())))")
+        }
+        if elements.isEmpty { lines.append("(No accessible elements; take a screenshot to see the window.)") }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func readElements(query: String, limit: Int = 80) async -> (String, [UIElements.Element]) {
+        // Off the main actor, with a deadline, so a hung app can't freeze Stop.
+        await Task.detached {
+            UIElements.frontmost(matching: query.isEmpty ? nil : query, limit: limit, deadline: Date().addingTimeInterval(1.5))
+        }.value
+    }
+
+    // MARK: Confirmation
+
+    private func confirm(_ summary: String, _ isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        resolveConfirmation(false) // never two at once
+        var left = Int(settings.confirmSeconds.rounded())
+        hud.model.confirmation = PendingConfirmation(summary: summary, secondsLeft: left)
+        hud.show()
+        let ticker = Task { @MainActor [weak self] in
+            while left > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                left -= 1
+                if left <= 0 { self.resolveConfirmation(true) } else { self.hud.model.confirmation?.secondsLeft = left }
+            }
+        }
+        let approved = await withCheckedContinuation { confirmContinuation = $0 }
+        ticker.cancel()
+        return approved && isCurrent()
+    }
+
+    func resolveConfirmation(_ approved: Bool) {
+        hud.model.confirmation = nil
+        confirmContinuation?.resume(returning: approved)
+        confirmContinuation = nil
+    }
+
+    // MARK: Helpers
+
+    private func afterAction() async -> ToolOutcome {
+        try? await Task.sleep(for: .milliseconds(120))
+        await screen.captureSoon()
+        return ok()
+    }
+
+    private func ok() -> ToolOutcome {
+        ToolOutcome(json: ["ok": true, "frontmost_app": NSWorkspace.shared.frontmostApplication?.localizedName ?? ""])
+    }
+    private func fail(_ message: String) -> ToolOutcome { ToolOutcome(json: ["error": message]) }
+    private func stopped() -> ToolOutcome { fail("Stopped by the user. Do not continue.") }
+    private func cancelled() -> ToolOutcome { fail("The user cancelled this action.") }
+
+    /// Clicks with the real cursor, then puts it back where the user left it.
+    private func withCursorRestored(_ body: () async -> Void) async {
+        let original = CGEvent(source: nil)?.location
+        takeover.markOwnInput()
+        // The HUD is invisible to the model, so let its clicks pass through it.
+        hud.setPassThrough(true)
+        defer { hud.setPassThrough(false) }
+        await body()
+        try? await Task.sleep(for: .milliseconds(30))
+        if let original { CGWarpMouseCursorPosition(original); CGAssociateMouseAndMouseCursorPosition(1) }
+        takeover.markOwnInput()
+    }
+
+    /// If the user is using the mouse or keyboard, wait for them to stop (up to 12 s).
+    private func waitForUserToLetGo(_ isCurrent: @MainActor () -> Bool) async -> ToolOutcome? {
+        guard takeover.userIsActive else { return nil }
+        hud.model.status = .paused("You have control — I'll wait")
+        let deadline = Date().addingTimeInterval(12)
+        while takeover.userIsActive {
+            if Date() > deadline { return fail("The user took control of the mouse and keyboard. Stop and ask before continuing.") }
+            if !isCurrent() { return stopped() }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return nil
+    }
+
+    private func openApp(named name: String) async -> ToolOutcome {
+        let candidates = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                          "/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+        let wanted = name.lowercased().replacingOccurrences(of: ".app", with: "")
+        var match: URL?
+        for dir in candidates {
+            guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
+            if let hit = items.first(where: { $0.lowercased() == wanted + ".app" })
+                ?? items.first(where: { $0.lowercased().hasPrefix(wanted) && $0.hasSuffix(".app") }) {
+                match = URL(fileURLWithPath: dir).appendingPathComponent(hit)
+                break
+            }
+        }
+        guard let match else { return fail("No app called \(name) found. Try Spotlight with press_keys cmd+space.") }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: match, configuration: configuration)
+        } catch {
+            return fail(error.localizedDescription)
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+        return await afterAction()
+    }
+
+    // MARK: Coordinates
+
+    private var screenBounds: CGRect { CGDisplayBounds(CGMainDisplayID()) }
+
+    /// Screenshot pixels per screen point in Claude's space.
+    private var screenshotScale: CGFloat {
+        let b = screenBounds
+        return min(1, CoordinateSpace.claudeMaxSide / max(b.width, b.height))
+    }
+
+    private func fromSpace(_ x: Double, _ y: Double, _ space: CoordinateSpace) -> CGPoint {
+        let b = screenBounds
+        switch space {
+        case .normalized:
+            let nx = max(0, min(1000, x)), ny = max(0, min(1000, y))
+            return CGPoint(x: b.minX + nx / 1000 * b.width, y: b.minY + ny / 1000 * b.height)
+        case .screenshot:
+            let s = screenshotScale
+            return CGPoint(x: max(b.minX, min(b.maxX - 1, b.minX + x / s)), y: max(b.minY, min(b.maxY - 1, b.minY + y / s)))
+        }
+    }
+
+    private func toSpace(_ p: CGPoint, _ space: CoordinateSpace) -> CGPoint {
+        let b = screenBounds
+        switch space {
+        case .normalized:
+            return CGPoint(x: (p.x - b.minX) / b.width * 1000, y: (p.y - b.minY) / b.height * 1000)
+        case .screenshot:
+            let s = screenshotScale
+            return CGPoint(x: (p.x - b.minX) * s, y: (p.y - b.minY) * s)
+        }
+    }
+
+    private func point(_ a: [String: Any], _ xKey: String, _ yKey: String, _ space: CoordinateSpace) -> CGPoint {
+        let fallback = space == .normalized ? 500.0 : 0
+        return fromSpace(double(a, xKey, fallback), double(a, yKey, fallback), space)
+    }
+
+    private func size(_ a: [String: Any], _ space: CoordinateSpace) -> CGSize {
+        let origin = fromSpace(0, 0, space)
+        let fallback = space == .normalized ? 40.0 : 40 * Double(screenshotScale)
+        let corner = fromSpace(double(a, "width", fallback), double(a, "height", fallback), space)
+        return CGSize(width: corner.x - origin.x, height: corner.y - origin.y)
+    }
+
+    private func double(_ a: [String: Any], _ key: String, _ fallback: Double) -> Double {
+        if let n = a[key] as? NSNumber { return n.doubleValue }
+        if let s = a[key] as? String, let d = Double(s) { return d }
+        return fallback
+    }
+
+    private func integer(_ a: [String: Any], _ key: String, _ fallback: Int) -> Int {
+        Int(double(a, key, Double(fallback)).rounded())
+    }
+
+    private func string(_ a: [String: Any], _ key: String, fallback: String = "") -> String {
+        let value = (a[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? fallback : value
+    }
+
+    private func bool(_ a: [String: Any], _ key: String) -> Bool {
+        if let b = a[key] as? Bool { return b }
+        if let s = a[key] as? String { return s.lowercased() == "true" }
+        return false
+    }
+}

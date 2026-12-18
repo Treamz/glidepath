@@ -8,6 +8,8 @@ final class AudioIO: @unchecked Sendable {
     var onMicChunk: (@Sendable (Data) -> Void)?
     /// Called on an audio thread with the input level, 0...1.
     var onLevel: (@Sendable (Float) -> Void)?
+    /// Called on an audio thread with the raw mono mic buffer, for on-device speech recognition.
+    var onMonoBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)?
     /// Called when the input can't be converted or the engine can't restart.
     var onProblem: (@Sendable (String) -> Void)?
 
@@ -17,6 +19,7 @@ final class AudioIO: @unchecked Sendable {
     private let sendFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
     private var monoFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
+    private var playConverter: AVAudioConverter?
     private let lock = NSLock()
     private var muted = false
     private var pending = Data()
@@ -87,6 +90,36 @@ final class AudioIO: @unchecked Sendable {
         if !player.isPlaying { player.play() }
     }
 
+    /// Plays any PCM buffer (for example from the speech synthesizer), resampled to our output.
+    func play(buffer: AVAudioPCMBuffer) {
+        guard buffer.frameLength > 0 else { return }
+        if buffer.format == playFormat {
+            player.scheduleBuffer(buffer, completionHandler: nil)
+        } else {
+            lock.lock()
+            if playConverter?.inputFormat != buffer.format {
+                playConverter = AVAudioConverter(from: buffer.format, to: playFormat)
+            }
+            let converter = playConverter
+            lock.unlock()
+            guard let converter else { return }
+            let ratio = playFormat.sampleRate / buffer.format.sampleRate
+            guard let out = AVAudioPCMBuffer(pcmFormat: playFormat,
+                                             frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64) else { return }
+            var consumed = false
+            var error: NSError?
+            converter.convert(to: out, error: &error) { _, status in
+                if consumed { status.pointee = .noDataNow; return nil }
+                consumed = true
+                status.pointee = .haveData
+                return buffer
+            }
+            guard error == nil, out.frameLength > 0 else { return }
+            player.scheduleBuffer(out, completionHandler: nil)
+        }
+        if !player.isPlaying { player.play() }
+    }
+
     /// Drop everything queued, for when the user talks over the model or presses Stop.
     func flushPlayback() {
         player.stop()
@@ -114,6 +147,8 @@ final class AudioIO: @unchecked Sendable {
               let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength) else { return }
         mono.frameLength = buffer.frameLength
         mono.floatChannelData![0].update(from: channel, count: count)
+        onMonoBuffer?(mono)
+        guard onMicChunk != nil else { return }
 
         let ratio = sendFormat.sampleRate / monoFormat.sampleRate
         let capacity = AVAudioFrameCount(Double(count) * ratio) + 32

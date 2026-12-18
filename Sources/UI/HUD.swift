@@ -33,6 +33,7 @@ final class HUDModel: ObservableObject {
     @Published var level: Float = 0
     @Published var confirmation: PendingConfirmation?
     @Published var expanded = false
+    @Published var modeTitle = ""
 
     var onSubmit: (String) -> Void = { _ in }
     var onStop: () -> Void = {}
@@ -130,6 +131,13 @@ private struct HUDView: View {
                 Text(model.status.title)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .lineLimit(1)
+                if !model.modeTitle.isEmpty {
+                    Text(model.modeTitle)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }
                 Spacer(minLength: 8)
                 iconButton(model.micMuted ? "mic.slash.fill" : "mic.fill",
                            help: model.micMuted ? "Unmute" : "Mute", tint: model.micMuted ? .red : .primary) { model.onToggleMic() }
