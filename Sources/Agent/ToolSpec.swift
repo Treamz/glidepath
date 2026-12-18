@@ -126,14 +126,14 @@ enum ToolSpecs {
 
     /// Only for Gemini in hybrid mode.
     static let delegate = ToolSpec(
-        name: "delegate_to_claude",
-        description: "Hand a multi-step task to Claude, a careful operator that works through the apps' accessibility tree. Use for anything longer than two or three actions: filling forms, editing documents, multi-app workflows, file work. Claude reports back when done; meanwhile keep talking with the user but do not click or type yourself.",
+        name: "delegate_task",
+        description: "Hand a multi-step task to your partner, a careful operator agent that works through the apps' accessibility tree. Use for anything longer than two or three actions: filling forms, editing documents, multi-app workflows, file work. It reports back when done; meanwhile keep talking with the user but do not click or type yourself.",
         params: [.init(name: "task", kind: .string, description: "The full task in plain words, with every detail the user gave", required: true)],
         acts: false)
 
     static let cancelDelegate = ToolSpec(
-        name: "cancel_claude_task",
-        description: "Stop the task Claude is working on, for example when the user changes their mind.",
+        name: "cancel_delegated_task",
+        description: "Stop the task your partner agent is working on, for example when the user changes their mind.",
         params: [], acts: false)
 }
 
@@ -162,11 +162,11 @@ enum Prompts {
         if hybrid {
             text += """
 
-            - You have a partner, Claude. For any task longer than two or three actions, call delegate_to_claude \
-            with the full task and tell the user in a few words that it is on it. Do quick single actions and all \
-            pointing and explaining yourself. While Claude works, do not click or type; you may still talk, point \
-            and annotate. If the user changes or cancels the request, call cancel_claude_task (and delegate again \
-            if needed). When Claude's report arrives, tell the user the outcome in one sentence.
+            - You have a partner, an operator agent. For any task longer than two or three actions, call \
+            delegate_task with the full task and tell the user in a few words that it is on it. Do quick single \
+            actions and all pointing and explaining yourself. While the partner works, do not click or type; you may \
+            still talk, point and annotate. If the user changes or cancels the request, call cancel_delegated_task \
+            (and delegate again if needed). When the partner's report arrives, tell the user the outcome in one sentence.
             """
         }
         text += "\n" + sharedRules

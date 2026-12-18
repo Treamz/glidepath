@@ -62,19 +62,26 @@ private struct SettingsView: View {
                 .pickerStyle(.radioGroup)
                 Text("Applies to the next session.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Claude") {
-                Picker("Connect through", selection: $settings.claudeTransport) {
+            Section("Agent (for the Agent and Hybrid modes)") {
+                Picker("Agent", selection: $settings.claudeTransport) {
                     ForEach(ClaudeTransport.allCases) { Text($0.title).tag($0) }
                 }
-                if settings.claudeTransport == .api {
+                switch settings.claudeTransport {
+                case .api:
                     SecureField("Anthropic API key", text: $settings.anthropicKey)
                     TextField("Model", text: $settings.claudeModel)
-                } else {
+                case .claudeCode:
                     TextField("Model (sonnet, haiku, opus)", text: $settings.claudeCodeModel)
-                    Text(ClaudeCodeBrain.findClaude() == nil
-                         ? "Claude Code not found. Install it and sign in once in Terminal."
-                         : "Uses your signed-in Claude Code. Built-in tools are off; it only gets Glidepath's screen tools.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    agentNote(found: ClaudeCodeBrain.findClaude() != nil, name: "Claude Code", signIn: "run `claude` once in Terminal")
+                case .openCode:
+                    TextField("Model (provider/model, blank = your OpenCode default)", text: $settings.openCodeModel)
+                    agentNote(found: Operators.findOpenCode() != nil, name: "OpenCode", signIn: "run `opencode auth login` in Terminal")
+                case .codex:
+                    TextField("Model (blank = Codex default)", text: $settings.codexModel)
+                    agentNote(found: CodexBrain.findCodex() != nil, name: "Codex", signIn: "run `codex login` in Terminal")
+                case .geminiCLI:
+                    TextField("Model (blank = Gemini CLI default)", text: $settings.geminiCLIModel)
+                    agentNote(found: Operators.findGeminiCLI() != nil, name: "Gemini CLI", signIn: "run `gemini` once in Terminal and sign in with Google")
                 }
                 Toggle("Read Claude's replies aloud", isOn: $settings.speakReplies)
                 TextField("Speech language (blank = system, e.g. ru-RU)", text: $settings.speechLocale)
@@ -125,6 +132,13 @@ private struct SettingsView: View {
     }
 
     @State private var customError: String?
+
+    private func agentNote(found: Bool, name: String, signIn: String) -> some View {
+        Text(found
+             ? "Uses your signed-in \(name) (to sign in, \(signIn)). Its own tools are off; it only gets Glidepath's screen tools."
+             : "\(name) is not installed.")
+            .font(.caption).foregroundStyle(found ? Color.secondary : Color.red)
+    }
 
     private func chooseCustomImage() {
         let panel = NSOpenPanel()

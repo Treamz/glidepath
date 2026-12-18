@@ -6,14 +6,24 @@ built natively in Swift. Choose its brain:
 | Mode | How it sees | How it hears and talks | Best for |
 |---|---|---|---|
 | **Gemini Live** | Live video of the screen, about 1 FPS | Gemini's own voice, and you can talk over it | Conversation, showing you where things are, apps without accessibility (canvases, games) |
-| **Claude** | The frontmost window read as text through Accessibility, plus a screenshot when needed | Speech is transcribed on your Mac, and replies are read aloud | Precise, multi-step work in ordinary apps |
-| **Hybrid** | Gemini watches and talks; it hands long tasks to Claude and tells you the result | Gemini | Both at once |
+| **Agent** | The frontmost window read as text through Accessibility, plus a screenshot when needed | Speech is transcribed on your Mac, and replies are read aloud | Precise, multi-step work in ordinary apps |
+| **Hybrid** | Gemini watches and talks; it hands long tasks to the agent and tells you the result | Gemini | Both at once |
 
 ![The five built-in mascots in each mood: idle, listening, thinking, acting, speaking, error](docs/mascots.png)
 
 An animated mascot lives in a corner of the screen. It flies to whatever the agent works on, shows what it hears and says in a speech bubble, and opens the controls when you click it. Pick a drop, cat, robot, ghost or owl in any colour, or use your own picture or GIF.
 
-Claude is reached either through **your own Claude Code** (your Pro or Max plan, no API key) or with an **Anthropic API key**.
+The agent can be any of these, most of them on plans you already pay for, with no API key:
+
+| Agent | How Glidepath runs it | Account |
+|---|---|---|
+| **Claude Code** | `claude -p` with stream-json | Your Claude Pro or Max plan |
+| **OpenCode** | `opencode acp` (Agent Client Protocol) | Any model you set up in OpenCode |
+| **Codex** | `codex exec --json`, resuming the same thread | Your ChatGPT plan |
+| **Gemini CLI** | `gemini --acp` (Agent Client Protocol) | Your Google account |
+| **Claude API** | Streaming Messages API | An Anthropic API key |
+
+Every agent runs locked down: its own shell, file, web and browser tools are switched off or denied, it works in its own empty folder, and it gets only Glidepath's screen tools over MCP. For OpenCode and Gemini CLI, Glidepath also rejects any permission request that is not one of its own tools.
 
 > Independent project. Not affiliated with OpenAI, Google or Anthropic.
 
@@ -24,7 +34,7 @@ Claude is reached either through **your own Claude Code** (your Pro or Max plan,
 - **Precise clicks.** Both brains can read the frontmost app's Accessibility tree and click exact centres instead of guessing from pixels.
 - **Your cursor stays yours.** After each click the pointer jumps back where you left it. Move the mouse or type and Glidepath waits until you stop.
 - **Guardrails that don't trust the model.** Anything that sends, posts, buys or deletes gets a countdown in the HUD that you can cancel. Return in a terminal, ⌘Delete, ⌘Return and long-query URLs always get the countdown, whatever the model says. <kbd>Esc</kbd> twice, **Stop**, or saying "stop" ends the task. It never types passwords.
-- **Claude Code runs locked down.** Its built-in tools (shell, files, web) are turned off. It only gets Glidepath's screen tools, served on 127.0.0.1 behind a token that is new on every launch.
+- **Agents run locked down.** Their built-in tools (shell, files, web) are turned off. They only get Glidepath's screen tools, served on 127.0.0.1 behind a token that is new on every launch (agents that can't speak MCP over HTTP use Glidepath's own stdio bridge, `Glidepath --mcp-bridge`).
 - **Keys stay in the Keychain.** Audio, frames and text go straight from your Mac to the provider you chose, with no server in between.
 
 ## Requirements
@@ -33,7 +43,7 @@ Claude is reached either through **your own Claude Code** (your Pro or Max plan,
 - Xcode 26+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - At least one of:
   - a Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey), for the Gemini and Hybrid modes;
-  - Claude Code installed and signed in, or an Anthropic API key, for the Claude and Hybrid modes.
+  - one agent for the Agent and Hybrid modes: Claude Code, OpenCode, Codex or Gemini CLI installed and signed in, or an Anthropic API key.
 
 ## Build
 

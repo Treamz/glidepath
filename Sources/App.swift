@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
 
     static func main() {
+        if CommandLine.arguments.contains("--mcp-bridge") { MCPBridge.run() }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

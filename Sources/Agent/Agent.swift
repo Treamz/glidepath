@@ -46,6 +46,9 @@ final class Agent {
     /// Hybrid: Gemini's pending delegate_to_claude call, answered when Claude finishes.
     private var delegateCall: (id: String, owner: LiveClient)?
 
+    /// The text agent's name for the HUD: Claude, OpenCode, Codex or Gemini CLI.
+    private var operatorName: String { settings.claudeTransport.shortName }
+
     private static let stopWords: Set<String> = ["stop", "стоп", "хватит", "отмена", "cancel", "остановись", "стой"]
 
     init() {
@@ -145,11 +148,20 @@ final class Agent {
         activeMode = mode
         running = true
         hud.model.status = .connecting
-        hud.model.modeTitle = mode == .gemini ? "Gemini" : mode == .claude ? "Claude" : "Gemini + Claude"
+        let agentName = settings.claudeTransport.shortName
+        hud.model.modeTitle = mode == .gemini ? "Gemini" : mode == .claude ? agentName : "Gemini + \(agentName)"
         overlay.show()
         takeover.start()
 
-        if mode != .gemini { claude = makeClaude() }
+        if mode != .gemini {
+            do {
+                claude = try makeClaude()
+            } catch {
+                teardown()
+                hud.model.status = .error(error.localizedDescription)
+                return
+            }
+        }
         if mode == .claude {
             startClaudeVoice()
             hud.model.status = .listening
@@ -164,12 +176,11 @@ final class Agent {
             if !CGPreflightScreenCaptureAccess() { return "Allow Screen Recording in Settings" }
         }
         if mode != .gemini {
-            switch settings.claudeTransport {
-            case .api:
-                if settings.anthropicKey.trimmingCharacters(in: .whitespaces).isEmpty { return "Add an Anthropic API key in Settings" }
-            case .claudeCode:
-                if ClaudeCodeBrain.findClaude() == nil { return "Claude Code is not installed" }
+            let backend = settings.claudeTransport
+            if backend == .api, settings.anthropicKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                return "Add an Anthropic API key in Settings"
             }
+            if !Operators.isInstalled(backend) { return "\(backend.shortName) is not installed" }
         }
         return nil
     }
@@ -373,7 +384,7 @@ final class Agent {
                 } else if call.name == ToolSpecs.cancelDelegate.name {
                     result = self.cancelDelegation(reason: "Cancelled at your request.")
                 } else if self.claude?.isBusy == true, ToolSpecs.all(.normalized).first(where: { $0.name == call.name })?.acts == true {
-                    result = ["error": "Claude is working on a task right now. Don't click or type; wait for its report, or call cancel_claude_task first."]
+                    result = ["error": "\(operatorName) is working on a task right now. Don't click or type; wait for its report, or call \(ToolSpecs.cancelDelegate.name) first."]
                 } else {
                     self.currentCallID = call.id
                     result = await self.executor.execute(call.name, call.args, space: .normalized) { [weak self] in
@@ -424,7 +435,7 @@ final class Agent {
 
     private func delegate(_ call: ToolCall, owner: LiveClient?) {
         guard let owner, let claude else {
-            owner?.sendToolResponses([["id": call.id, "name": call.name, "response": ["error": "Claude is not available in this mode."]]])
+            owner?.sendToolResponses([["id": call.id, "name": call.name, "response": ["error": "The agent is not available in this mode."]]])
             return
         }
         // A new hand-off replaces the old one.
@@ -432,7 +443,7 @@ final class Agent {
         let task = (call.args["task"] as? String) ?? ""
         delegateCall = (call.id, owner)
         claudeLine = ""
-        hud.model.modelLine = "Claude: on it…"
+        hud.model.modelLine = "\(operatorName): on it…"
         if claude.isBusy { cancelClaude() }
         sendToClaude(Prompts.delegate(task: task))
     }
@@ -445,19 +456,19 @@ final class Agent {
 
     /// Stops Claude's delegated task and tells Gemini. Returns the reply for cancel_claude_task.
     private func cancelDelegation(reason: String) -> [String: Any] {
-        guard let call = delegateCall else { return ["ok": true, "note": "Claude had no task."] }
+        guard let call = delegateCall else { return ["ok": true, "note": "The agent had no task."] }
         delegateCall = nil
         cancelClaude()
         call.owner.sendToolResponses([[
             "id": call.id, "name": ToolSpecs.delegate.name,
-            "response": ["error": "Claude's task was stopped: \(reason)"], "scheduling": "SILENT",
+            "response": ["error": "The agent's task was stopped: \(reason)"], "scheduling": "SILENT",
         ]])
         return ["ok": true]
     }
 
     // MARK: Claude
 
-    private func makeClaude() -> ClaudeBrain {
+    private func makeClaude() throws -> ClaudeBrain {
         let tools = ToolSpecs.all(.screenshot) + [ToolSpecs.screenshot]
         let system = Prompts.claude(custom: settings.customInstructions)
         let handler: ToolHandler = { [weak self] name, args in
@@ -467,21 +478,13 @@ final class Agent {
         let context: ContextProvider = { [weak self] in
             await self?.executor.screenContext(space: .screenshot) ?? ""
         }
-        let brain: ClaudeBrain
-        switch settings.claudeTransport {
-        case .api:
-            brain = ClaudeAPIBrain(apiKey: settings.anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   model: settings.claudeModel, system: system, tools: tools,
-                                   handleTool: handler, context: context)
-        case .claudeCode:
-            mcp.tools = tools
-            mcp.handleTool = handler
-            brain = ClaudeCodeBrain(model: settings.claudeCodeModel, system: system, server: mcp, context: context)
-        }
+        let brain = try Operators.make(settings.claudeTransport, settings: settings, system: system, tools: tools,
+                                       server: mcp, handler: handler, context: context)
+        let name = settings.claudeTransport.shortName
         brain.onText = { [weak self] text in
             guard let self else { return }
             self.claudeLine = self.appendLine(self.claudeLine, text)
-            self.hud.model.modelLine = "Claude: " + self.claudeLine
+            self.hud.model.modelLine = "\(name): " + self.claudeLine
         }
         brain.onFinish = { [weak self] result in self?.claudeFinished(result) }
         return brain
@@ -525,14 +528,14 @@ final class Agent {
             call.owner.sendToolResponses([[
                 "id": call.id, "name": ToolSpecs.delegate.name, "response": response, "scheduling": "WHEN_IDLE",
             ]])
-            if case .failure(let error) = result { hud.model.modelLine = "Claude: \(error.localizedDescription)" }
+            if case .failure(let error) = result { hud.model.modelLine = "\(operatorName): \(error.localizedDescription)" }
             hud.model.status = .listening
             return
         }
         switch result {
         case .success(let text):
             let final = text.isEmpty ? claudeLine : text
-            hud.model.modelLine = final.isEmpty ? "Done." : "Claude: " + final
+            hud.model.modelLine = final.isEmpty ? "Done." : "\(operatorName): " + final
             if settings.speakReplies, activeMode == .claude, !final.isEmpty, let speaker {
                 speaker.say(final)
                 // Let the mascot talk while the reply is read out.

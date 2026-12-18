@@ -31,20 +31,32 @@ enum BrainMode: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .gemini: "Gemini Live — sees video, talks"
-        case .claude: "Claude — reads the window as text"
-        case .hybrid: "Hybrid — Gemini talks, Claude does long tasks"
+        case .claude: "Agent — reads the window as text (Claude, OpenCode, Codex…)"
+        case .hybrid: "Hybrid — Gemini talks, the agent does long tasks"
         }
     }
 }
 
-/// How Glidepath reaches Claude.
+/// The text-and-accessibility agent ("operator") and how Glidepath reaches it.
 enum ClaudeTransport: String, CaseIterable, Identifiable, Sendable {
-    case claudeCode, api
+    case claudeCode, api, openCode, codex, geminiCLI
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .claudeCode: "My Claude Code (Pro/Max plan)"
-        case .api: "Anthropic API key"
+        case .claudeCode: "Claude Code (your Pro/Max plan)"
+        case .api: "Claude API (Anthropic key)"
+        case .openCode: "OpenCode (any model you set up there)"
+        case .codex: "Codex (your ChatGPT plan)"
+        case .geminiCLI: "Gemini CLI (your Google account)"
+        }
+    }
+    /// Short name for the HUD and messages.
+    var shortName: String {
+        switch self {
+        case .claudeCode, .api: "Claude"
+        case .openCode: "OpenCode"
+        case .codex: "Codex"
+        case .geminiCLI: "Gemini CLI"
         }
     }
 }
@@ -65,6 +77,10 @@ final class Settings: ObservableObject {
     @Published var claudeModel: String { didSet { defaults.set(claudeModel, forKey: "claudeModel") } }
     /// Model alias for Claude Code, like sonnet, haiku or opus.
     @Published var claudeCodeModel: String { didSet { defaults.set(claudeCodeModel, forKey: "claudeCodeModel") } }
+    /// provider/model as OpenCode lists it, blank for its default.
+    @Published var openCodeModel: String { didSet { defaults.set(openCodeModel, forKey: "openCodeModel") } }
+    @Published var codexModel: String { didSet { defaults.set(codexModel, forKey: "codexModel") } }
+    @Published var geminiCLIModel: String { didSet { defaults.set(geminiCLIModel, forKey: "geminiCLIModel") } }
     @Published var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
     /// Blank = the system language.
     @Published var speechLocale: String { didSet { defaults.set(speechLocale, forKey: "speechLocale") } }
@@ -175,6 +191,9 @@ final class Settings: ObservableObject {
         claudeModel = defaults.string(forKey: "claudeModel") ?? "claude-sonnet-5-5"
         claudeCodeModel = defaults.string(forKey: "claudeCodeModel") ?? "sonnet"
         speakReplies = defaults.object(forKey: "speakReplies") as? Bool ?? true
+        openCodeModel = defaults.string(forKey: "openCodeModel") ?? ""
+        codexModel = defaults.string(forKey: "codexModel") ?? ""
+        geminiCLIModel = defaults.string(forKey: "geminiCLIModel") ?? ""
         speechLocale = defaults.string(forKey: "speechLocale") ?? ""
         anthropicKey = Keychain.read(account: "anthropic-api-key")
             ?? ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"]
