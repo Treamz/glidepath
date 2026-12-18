@@ -74,7 +74,7 @@ final class HUDController {
             // Grow and shrink with the content while staying pinned to the top of the screen.
             changes = model.objectWillChange
                 .debounce(for: .milliseconds(30), scheduler: RunLoop.main)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.place() } }
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.resizeIfNeeded() } }
         }
         place()
         panel?.orderFrontRegardless()
@@ -82,6 +82,20 @@ final class HUDController {
     }
 
     private var changes: AnyCancellable?
+    private var lastSize: NSSize = .zero
+
+    /// Content changes (a new line, a countdown) only resize the bar, keeping its top edge
+    /// where it is, so the mic level ticking doesn't move it and a dragged bar stays put.
+    private func resizeIfNeeded() {
+        guard let panel, panel.isVisible else { return }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let size = panel.contentView?.fittingSize ?? .zero
+        guard size.width >= 100, size.height >= 60, size != lastSize else { return }
+        lastSize = size
+        let f = panel.frame
+        panel.setFrame(NSRect(x: f.midX - size.width / 2, y: f.maxY - size.height, width: size.width, height: size.height),
+                       display: true)
+    }
 
     /// When it returns a rect (the mascot, in global top-left points), the panel opens beside it
     /// instead of at the top of the screen.
@@ -93,6 +107,7 @@ final class HUDController {
         var size = panel.contentView?.fittingSize ?? .zero
         // Before the first layout SwiftUI can report zero, which made an invisible window.
         if size.width < 100 || size.height < 60 { size = NSSize(width: 584, height: 150) }
+        lastSize = size
         let visible = screen.visibleFrame
         var frame = NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 8,
                            width: size.width, height: size.height)

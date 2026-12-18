@@ -7,8 +7,13 @@ import Foundation
 final class CodexBrain: ClaudeBrain {
     var onText: (String) -> Void = { _ in }
     var onFinish: (Result<String, Error>) -> Void = { _ in }
-    var isBusy: Bool { process != nil && !cancelled }
-    var acceptsTools: Bool { isBusy }
+    var isBusy: Bool { state == .busy }
+    var acceptsTools: Bool { state == .busy }
+
+    private enum State { case idle, busy, interrupting }
+    private var state: State = .idle
+    /// Identifies the current run; a start that belongs to a cancelled run never spawns.
+    private var runID = 0
 
     private let model: String
     private let system: String
@@ -20,7 +25,7 @@ final class CodexBrain: ClaudeBrain {
     private var stderrTail = ""
     private var lastMessage = ""
     private var failure: String?
-    private var cancelled = false
+    private var lastError: String?
     private var wasCancelled = false
     private var pending: [String] = []
 
@@ -32,20 +37,28 @@ final class CodexBrain: ClaudeBrain {
     }
 
     func send(_ text: String) {
-        if isBusy {
+        switch state {
+        case .busy:
             // Codex can't take input mid-turn; it goes in as the next message of this run.
             pending.append("The user added: \(text)")
-            return
+        case .interrupting:
+            pending.append(text)
+        case .idle:
+            state = .busy
+            runID += 1
+            let id = runID
+            Task { await self.start(text, fresh: true, run: id) }
         }
-        if process != nil { pending.append(text); return } // still winding down after a cancel
-        Task { await self.start(text, fresh: true) }
     }
 
     func cancel() {
         pending.removeAll()
-        guard let process, !cancelled else { return }
-        cancelled = true
+        guard state == .busy else { return }
+        runID += 1
         wasCancelled = true
+        // Still starting up: nothing is running yet, and the start will see the new run id.
+        guard let process else { state = .idle; return }
+        state = .interrupting
         process.interrupt()
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
@@ -55,20 +68,28 @@ final class CodexBrain: ClaudeBrain {
 
     func shutdown() {
         pending.removeAll()
-        cancelled = true
+        state = .idle
+        runID += 1
         process?.terminationHandler = nil
         process?.terminate()
         process = nil
     }
 
+    private func finishInterruption() {
+        state = .idle
+        let next = pending
+        pending.removeAll()
+        if !next.isEmpty { send(next.joined(separator: "\n")) }
+    }
+
     // MARK: Running
 
-    private func start(_ text: String, fresh: Bool) async {
+    private func start(_ text: String, fresh: Bool, run: Int) async {
         guard let executable = Self.findCodex() else {
-            onFinish(.failure(ClaudeError(message: "Codex is not installed (no `codex` found).")))
+            fail(ClaudeError(message: "Codex is not installed (no `codex` found)."), run: run)
             return
         }
-        do { try await server.start() } catch { onFinish(.failure(error)); return }
+        do { try await server.start() } catch { fail(error, run: run); return }
         var message = text
         if fresh {
             let screen = await context()
@@ -76,7 +97,7 @@ final class CodexBrain: ClaudeBrain {
             if wasCancelled { note = "(The user stopped the previous task.)\n"; wasCancelled = false }
             message = "\(note)<screen>\n\(screen)\n</screen>\n\n\(text)"
         }
-        guard process == nil else { pending.append(text); return }
+        guard run == runID, state == .busy, process == nil else { return }
 
         let workdir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Glidepath/codex", isDirectory: true)
@@ -116,10 +137,15 @@ final class CodexBrain: ClaudeBrain {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
+        // Output from an older process must never land in the current one's buffer.
+        let source = ObjectIdentifier(process)
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
-            Task { @MainActor in self?.consume(data) }
+            Task { @MainActor in
+                guard let self, let current = self.process, ObjectIdentifier(current) == source else { return }
+                self.consume(data)
+            }
         }
         errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -136,7 +162,7 @@ final class CodexBrain: ClaudeBrain {
         }
         lineBuffer.removeAll()
         failure = nil
-        cancelled = false
+        lastError = nil
         if fresh { lastMessage = "" }
         do {
             try process.run()
@@ -148,37 +174,46 @@ final class CodexBrain: ClaudeBrain {
                 try? writer.close()
             }
         } catch {
-            onFinish(.failure(error))
+            fail(error, run: run)
         }
+    }
+
+    private func fail(_ error: Error, run: Int) {
+        guard run == runID, state == .busy else { return }
+        state = .idle
+        pending.removeAll()
+        onFinish(.failure(error))
     }
 
     private func ended(_ ended: Process, status: Int32) {
         guard ended === process else { return }
         process = nil
-        if cancelled {
-            cancelled = false
-            let next = pending
-            pending.removeAll()
-            if !next.isEmpty { send(next.joined(separator: "\n")) }
-            return
+        switch state {
+        case .idle: return
+        case .interrupting: finishInterruption(); return
+        case .busy: break
         }
         if let failure {
+            state = .idle
             pending.removeAll()
             onFinish(.failure(ClaudeError(message: "Codex: \(failure)")))
             return
         }
         if status != 0 {
+            state = .idle
             pending.removeAll()
-            let detail = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = lastError ?? stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
             onFinish(.failure(ClaudeError(message: "Codex exited (\(status))\(detail.isEmpty ? "" : ": \(detail.suffix(300))")")))
             return
         }
         if !pending.isEmpty {
             let next = pending.joined(separator: "\n")
             pending.removeAll()
-            Task { await self.start(next, fresh: false) }
+            let id = runID
+            Task { await self.start(next, fresh: false, run: id) }
             return
         }
+        state = .idle
         onFinish(.success(lastMessage))
     }
 
@@ -193,14 +228,15 @@ final class CodexBrain: ClaudeBrain {
                 threadID = event["thread_id"] as? String ?? threadID
             case "item.completed":
                 let item = event["item"] as? [String: Any] ?? [:]
-                if item["type"] as? String == "agent_message", let text = item["text"] as? String, !cancelled {
+                if item["type"] as? String == "agent_message", let text = item["text"] as? String, state == .busy {
                     lastMessage = text
                     onText(text + " ")
                 }
             case "turn.failed":
                 failure = ((event["error"] as? [String: Any])?["message"] as? String).map(Self.readable) ?? "the turn failed"
             case "error":
-                failure = (event["message"] as? String).map(Self.readable) ?? "error"
+                // Often a transient reconnect notice; only fatal if the process then fails.
+                lastError = (event["message"] as? String).map(Self.readable) ?? "error"
             default:
                 break
             }
@@ -231,9 +267,22 @@ final class CodexBrain: ClaudeBrain {
         return "\"\(escaped)\""
     }
 
+    /// Prefers the native binary inside the npm package over the node launcher,
+    /// so SIGINT reaches Codex itself and no orphan keeps calling tools.
     static func findCodex() -> URL? {
         let home = NSHomeDirectory()
-        return ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", "\(home)/.local/bin/codex", "\(home)/.npm-global/bin/codex"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+        let fm = FileManager.default
+        guard let launcher = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", "\(home)/.local/bin/codex", "\(home)/.npm-global/bin/codex"]
+            .first(where: { fm.isExecutableFile(atPath: $0) }) else { return nil }
+        let script = URL(fileURLWithPath: launcher).resolvingSymlinksInPath()
+        let package = script.deletingLastPathComponent().deletingLastPathComponent()
+        let vendor = package.appendingPathComponent("node_modules/@openai/codex-darwin-arm64/vendor")
+        if let triples = try? fm.contentsOfDirectory(atPath: vendor.path) {
+            for triple in triples {
+                let native = vendor.appendingPathComponent("\(triple)/bin/codex")
+                if fm.isExecutableFile(atPath: native.path) { return native }
+            }
+        }
+        return URL(fileURLWithPath: launcher)
     }
 }

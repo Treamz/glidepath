@@ -16,6 +16,21 @@ enum Guard {
         return terminals.contains(id)
     }
 
+    /// Labels of controls that send, delete, buy or publish, in English and Russian.
+    private static let riskyWords = [
+        "send", "submit", "delete", "remove", "trash", "erase", "buy", "purchase", "pay", "order", "checkout",
+        "publish", "post", "tweet", "share", "transfer", "confirm", "sign out", "log out", "unsubscribe",
+        "отправить", "удалить", "стереть", "купить", "оплатить", "заказать", "опубликовать", "поделиться",
+        "перевести", "подтвердить", "выйти",
+    ]
+
+    static func labelNeedsConfirmation(_ label: String) -> Bool {
+        let first = (label.components(separatedBy: " · ").first ?? label).lowercased()
+        return riskyWords.contains { word in
+            first == word || first.hasPrefix(word + " ") || first.hasSuffix(" " + word)
+        }
+    }
+
     static func keysNeedConfirmation(_ combo: String) -> Bool {
         guard case .success(let parsed) = InputDriver.parse(combo) else { return false }
         let command = parsed.flags.contains(.maskCommand)

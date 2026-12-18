@@ -88,35 +88,39 @@ final class ActionExecutor {
             let label = string(a, "label")
             let role = a["role"] as? String
             let index = a["index"] != nil ? integer(a, "index", 1) : nil
+            hud.model.status = .acting("Finding \(label)")
+            let found = await Task.detached {
+                UIElements.find(label: label, role: role, index: index, deadline: Date().addingTimeInterval(2.5))
+            }.value
+            guard isCurrent() else { return stopped() }
+            if found.match == nil {
+                if !found.candidates.isEmpty {
+                    let list = found.candidates.enumerated().map { i, e -> [String: Any] in
+                        let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
+                        return ["index": i + 1, "role": e.role, "label": e.label, "x": Int(c.x.rounded()), "y": Int(c.y.rounded())]
+                    }
+                    return ToolOutcome(json: ["error": "Several controls match \"\(label)\". Call press_element again with index.", "matches": list])
+                }
+                return fail("No control named \"\(label)\" found in \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "the frontmost app"). Check the exact text with list_ui_elements, or click by coordinates.")
+            }
+            let match = found.match!
+            let target = CGPoint(x: match.element.frame.midX, y: match.element.frame.midY)
             hud.model.status = .acting("Pressing \(label)")
-            if bool(a, "irreversible"), !(await confirm(string(a, "summary", fallback: label), isCurrent)) {
+            await overlay.glide(to: target, label: label, duration: speed)
+            // Send, Delete, Buy and the like always get the countdown, whatever the model says.
+            let risky = bool(a, "irreversible") || Guard.labelNeedsConfirmation(match.element.label)
+            if risky, !(await confirm(string(a, "summary", fallback: match.element.label), isCurrent)) {
                 return cancelled()
             }
             guard isCurrent() else { return stopped() }
             let before = await Self.windowTitle()
-            let result = await Task.detached {
-                UIElements.press(label: label, role: role, index: index, deadline: Date().addingTimeInterval(2.5))
-            }.value
-            if let pressed = result.pressed {
-                await overlay.glide(to: CGPoint(x: pressed.frame.midX, y: pressed.frame.midY), label: label, duration: 0)
-                overlay.tap()
-                return withChange(before, await afterAction(settle: 350), pressed: pressed)
-            }
-            if let p = result.clickAt {
+            overlay.tap()
+            let pressed = await Task.detached { UIElements.press(match) }.value
+            if !pressed {
                 // No press action (some web elements): click its exact centre instead.
-                await overlay.glide(to: p, label: label, duration: speed)
-                overlay.tap()
-                await withCursorRestored(at: [p]) { InputDriver.click(at: p) }
-                return withChange(before, await afterAction(settle: 350), pressed: result.candidates.first)
+                await withCursorRestored(at: [target]) { InputDriver.click(at: target) }
             }
-            if !result.candidates.isEmpty {
-                let list = result.candidates.enumerated().map { i, e -> [String: Any] in
-                    let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
-                    return ["index": i + 1, "role": e.role, "label": e.label, "x": Int(c.x.rounded()), "y": Int(c.y.rounded())]
-                }
-                return ToolOutcome(json: ["error": "Several controls match \"\(label)\". Call press_element again with index.", "matches": list])
-            }
-            return fail("No control named \"\(label)\" found in \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "the frontmost app"). Check the exact text with list_ui_elements, or click by coordinates.")
+            return withChange(before, await afterAction(settle: 350), pressed: match.element)
 
         case "click":
             let p = point(a, "x", "y", space)
@@ -147,7 +151,12 @@ final class ActionExecutor {
             // Let the model check the text really landed, instead of assuming it did.
             let probe = String(text.suffix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
             if !probe.isEmpty, let value = (outcome.json["focused"] as? [String: String])?["value"] {
-                outcome.json["typed_text_visible"] = value.contains(probe)
+                let visible = value.contains(probe)
+                outcome.json["typed_text_visible"] = visible
+                if !visible {
+                    // Rich editors often don't expose their text: don't retype blindly.
+                    outcome.json["note"] = "The focused field's text doesn't show it, but rich editors often hide their text. Check the next frame or screenshot before typing again."
+                }
             }
             return outcome
 
@@ -307,7 +316,7 @@ final class ActionExecutor {
         let focus = await Task.detached { UIElements.focusSummary() }.value
         if !focus.isEmpty { outcome.json["focused"] = focus }
         // No field values in the log: they can be private.
-        Log.info("after action: app \(focus["app"] ?? "?"), window \(focus["window"] ?? "?"), focused \(focus["role"] ?? "-")")
+        Log.info("after action: app \(focus["app"] ?? "?"), focused \(focus["role"] ?? "-")")
         return outcome
     }
 

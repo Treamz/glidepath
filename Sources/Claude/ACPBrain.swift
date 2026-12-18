@@ -17,6 +17,8 @@ final class ACPBrain: ClaudeBrain {
         var model: String
         /// Shown when the agent says it needs a sign-in.
         var loginHint: String
+        /// The agent/mode the session must run as (OpenCode: "glidepath").
+        var requiredMode: String? = nil
     }
 
     var onText: (String) -> Void = { _ in }
@@ -161,7 +163,13 @@ final class ACPBrain: ClaudeBrain {
         let task = Task { try await self.start() }
         starting = task
         defer { starting = nil }
-        try await task.value
+        do {
+            try await task.value
+        } catch {
+            // Don't leave a half-started agent running; the next message starts a fresh one.
+            kill()
+            throw error
+        }
     }
 
     private func start() async throws {
@@ -192,6 +200,18 @@ final class ACPBrain: ClaudeBrain {
         }
         guard let id = session["sessionId"] as? String else { throw ClaudeError(message: "\(launch.name) did not open a session.") }
         sessionID = id
+        if let agent = launch.requiredMode {
+            // Our agent carries the deny-everything-else rules; refuse to run under any other.
+            let options = session["configOptions"] as? [[String: Any]] ?? []
+            let current = options.first { $0["id"] as? String == "mode" }?["currentValue"] as? String
+            if current != agent {
+                let viaOption = try? await request("session/set_config_option", ["sessionId": id, "configId": "mode", "value": agent])
+                let viaMode = try? await request("session/set_mode", ["sessionId": id, "modeId": agent])
+                if viaOption == nil, viaMode == nil {
+                    throw ClaudeError(message: "\(launch.name) did not switch to the locked-down \"\(agent)\" agent (it is on \"\(current ?? "?")\"), so Glidepath won't run it.")
+                }
+            }
+        }
         let model = launch.model.trimmingCharacters(in: .whitespaces)
         if !model.isEmpty {
             do {
@@ -219,10 +239,15 @@ final class ACPBrain: ClaudeBrain {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
+        // Output from an older process must never land in the current one's buffer.
+        let source = ObjectIdentifier(process)
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
-            Task { @MainActor in self?.consume(data) }
+            Task { @MainActor in
+                guard let self, let current = self.process, ObjectIdentifier(current) == source else { return }
+                self.consume(data)
+            }
         }
         errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -277,12 +302,16 @@ final class ACPBrain: ClaudeBrain {
         let code: Int
         let message: String
         var errorDescription: String? { message }
-        var needsLogin: Bool { code == -32000 || message.lowercased().contains("auth") }
+        var needsLogin: Bool {
+            let m = message.lowercased()
+            return m.contains("auth") || m.contains("login") || m.contains("sign in")
+        }
     }
 
     private func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         nextID += 1
         let id = nextID
+        guard stdin != nil else { throw ClaudeError(message: "\(launch.name) is not running.") }
         let box = JSONObject(params)
         let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONObject, Error>) in
             waiting[id] = continuation
@@ -334,6 +363,8 @@ final class ACPBrain: ClaudeBrain {
         switch method {
         case "session/update":
             let update = params["update"] as? [String: Any] ?? [:]
+            // Narration before a tool call isn't the answer; only what follows the last one is read aloud.
+            if update["sessionUpdate"] as? String == "tool_call" { reply = "" }
             if update["sessionUpdate"] as? String == "agent_message_chunk", state == .busy,
                let text = (update["content"] as? [String: Any])?["text"] as? String {
                 reply += text
@@ -359,15 +390,18 @@ final class ACPBrain: ClaudeBrain {
     }
 
     /// Only our MCP tools may run. The title must be exactly one of our tool names in a form the
-    /// agents use ("glidepath_click", "mcp__glidepath__click", "click (glidepath MCP Server)").
-    /// Nothing the model writes, like a shell command mentioning "glidepath", can pass.
+    /// agents use, and the call must not be of a kind that runs commands or touches files.
+    /// Nothing the model writes, like a shell command that mentions "glidepath", can pass.
     private static let toolNames: Set<String> = Set((ToolSpecs.all(.screenshot) + [ToolSpecs.screenshot]).map(\.name))
+    private static let forbiddenKinds: Set<String> = ["execute", "edit", "delete", "move", "read", "fetch", "search"]
 
     private static func isGlidepathTool(_ call: [String: Any]) -> Bool {
+        if let kind = call["kind"] as? String, forbiddenKinds.contains(kind) { return false }
         let title = (call["title"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         for name in toolNames {
-            if title == "glidepath_\(name)" || title == "mcp__glidepath__\(name)" || title == "glidepath.\(name)" { return true }
-            if title.hasPrefix("\(name) ("), title.hasSuffix(")"), title.lowercased().contains("(glidepath") { return true }
+            let exact = ["glidepath_\(name)", "mcp__glidepath__\(name)", "glidepath.\(name)",
+                         "\(name) (glidepath MCP Server)", "glidepath/\(name)"]
+            if exact.contains(title) { return true }
         }
         return false
     }

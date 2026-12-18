@@ -86,8 +86,9 @@ final class OverlayController {
         }
     }
 
-    /// Removes the target ring a moment after the work is done.
-    func clearTarget() {
+    /// Removes the target ring a moment after the work is done, unless a newer one replaced it.
+    func clearTarget(ifStill point: CGPoint?) {
+        guard model.target == point else { return }
         withAnimation(.easeOut(duration: 0.3)) { model.target = nil }
     }
 }

@@ -21,7 +21,8 @@ enum Operators {
             let dir = try workdir("opencode")
             try writeOpenCodeConfig(in: dir, system: system)
             return ACPBrain(launch: .init(name: "OpenCode", executable: exe, arguments: ["acp"], workdir: dir,
-                                          model: settings.openCodeModel, loginHint: "run `opencode auth login` in Terminal"),
+                                          model: settings.openCodeModel, loginHint: "run `opencode auth login` in Terminal",
+                                          requiredMode: "glidepath"),
                             server: server, context: context)
         case .geminiCLI:
             guard let exe = findGeminiCLI() else { throw ClaudeError(message: "Gemini CLI is not installed.") }
@@ -49,6 +50,11 @@ enum Operators {
         let config: [String: Any] = [
             "$schema": "https://opencode.ai/config.json",
             "default_agent": "glidepath",
+            // Repeated at the top level, so even a session that isn't on our agent can't run anything else.
+            "permissions": [
+                ["action": "*", "resource": "*", "effect": "deny"],
+                ["action": "glidepath_*", "resource": "*", "effect": "allow"],
+            ],
             "agents": [
                 "glidepath": [
                     "mode": "primary",
@@ -73,7 +79,13 @@ enum Operators {
         let builtins = ["run_shell_command", "write_file", "replace", "edit", "read_file", "read_many_files", "glob",
                         "search_file_content", "grep_search", "list_directory", "web_fetch", "google_web_search",
                         "save_memory", "write_todos", "activate_skill"]
-        let settings: [String: Any] = ["tools": ["exclude": builtins]]
+        // An allowlist, not just a denylist: "core" names the only built-in tools allowed, and none of
+        // ours is built in, so no built-in tool is left. Only the glidepath MCP server may load.
+        let settings: [String: Any] = [
+            "tools": ["core": ["glidepath_only"], "exclude": builtins],
+            "mcp": ["allowed": ["glidepath"]],
+            "extensions": ["disabled": ["*"]],
+        ]
         let folder = dir.appendingPathComponent(".gemini", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted])

@@ -420,9 +420,10 @@ final class Agent {
 
     private func settleStatus() {
         // Let the target ring linger a moment after the last action.
+        let shown = overlay.model.target
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.2))
-            self?.overlay.clearTarget()
+            self?.overlay.clearTarget(ifStill: shown)
         }
         guard running else { return }
         switch hud.model.status {

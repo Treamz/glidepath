@@ -18,13 +18,15 @@ enum UIElements {
     ]
 
     nonisolated static func frontmost(matching query: String?, limit: Int = 80, deadline: Date) -> (app: String, elements: [Element]) {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return ("", []) }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return ("", []) }
         let found = walk(pid: app.processIdentifier, query: query, limit: limit, deadline: deadline)
         return (app.localizedName ?? "", found.map(\.element))
     }
 
     /// Breadth-first walk of the frontmost window (and the menu bar when searching).
-    nonisolated private static func walk(pid: pid_t, query: String?, limit: Int, deadline: Date) -> [(element: Element, ref: AXUIElement)] {
+    nonisolated private static func walk(pid: pid_t, query: String?, limit: Int, deadline: Date,
+                                         skipStaticText: Bool = false) -> [(element: Element, ref: AXUIElement)] {
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.25)
         enableWebAccessibility(root, pid: pid)
@@ -43,7 +45,8 @@ enum UIElements {
             let (element, depth) = queue[head]
             head += 1
             let role: String = attribute(element, kAXRoleAttribute) ?? ""
-            if interesting.contains(role), let frame = frame(of: element), frame.width > 2, frame.height > 2,
+            if interesting.contains(role), !(skipStaticText && role == "AXStaticText"),
+               let frame = frame(of: element), frame.width > 2, frame.height > 2,
                screen.intersects(frame) {
                 let label = describe(element)
                 if !label.isEmpty || role != "AXStaticText" {
@@ -68,26 +71,36 @@ enum UIElements {
     nonisolated private static func enableWebAccessibility(_ root: AXUIElement, pid: pid_t) {
         let first = webLock.withLock { webEnabled.insert(pid).inserted }
         guard first else { return }
+        // Electron and Chromium honour AXManualAccessibility; other apps ignore it.
         AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        // AXEnhancedUserInterface changes window behaviour in some native apps: browsers only.
+        let id = (NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "").lowercased()
+        if ["chrome", "chromium", "brave", "edge", "arc", "vivaldi", "opera", "yandex"].contains(where: id.contains) {
+            AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
         // The tree is built asynchronously the first time.
         Thread.sleep(forTimeInterval: 0.4)
     }
 
-    struct PressResult: Sendable {
-        var pressed: Element?
-        /// Centre to click when the element has no press action.
-        var clickAt: CGPoint?
+    /// A found control, with its accessibility handle kept for pressing later.
+    struct Match: @unchecked Sendable {
+        let element: Element
+        fileprivate let ref: AXUIElement
+    }
+
+    struct FindResult: Sendable {
+        var match: Match?
         var candidates: [Element] = []
     }
 
-    /// Finds a control by its label (exact match first) and presses it through Accessibility,
-    /// with no coordinates to get wrong.
-    nonisolated static func press(label: String, role: String?, index: Int?, deadline: Date) -> PressResult {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return PressResult() }
+    /// Finds a control by its label (exact match first). Pressing is a separate step,
+    /// so the caller can check for Stop and ask for confirmation in between.
+    nonisolated static func find(label: String, role: String?, index: Int?, deadline: Date) -> FindResult {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return FindResult() }
         let wantedRole = role.map { "ax" + $0.lowercased().replacingOccurrences(of: "ax", with: "") }
-        var matches = walk(pid: app.processIdentifier, query: label, limit: 40, deadline: deadline)
-            .filter { $0.element.role != "StaticText" || wantedRole == "axstatictext" }
+        var matches = walk(pid: app.processIdentifier, query: label, limit: 40, deadline: deadline,
+                           skipStaticText: wantedRole != "axstatictext")
         if let wantedRole {
             matches = matches.filter { ("ax" + $0.element.role.lowercased()) == wantedRole }
         }
@@ -97,21 +110,21 @@ enum UIElements {
             let l = e.label.lowercased()
             let first = l.components(separatedBy: " · ").first ?? l
             var score = first == needle ? 0 : first.hasPrefix(needle) ? 1 : l.contains(needle) ? 2 : 3
-            if ["Link", "Button", "Tab", "MenuItem", "Row", "Cell", "CheckBox", "RadioButton"].contains(e.role) { score -= 0 } else { score += 2 }
+            if !["Link", "Button", "Tab", "MenuItem", "Row", "Cell", "CheckBox", "RadioButton", "MenuBarItem", "PopUpButton"].contains(e.role) { score += 2 }
             return score
         }
         matches.sort { rank($0.element) < rank($1.element) }
-        guard !matches.isEmpty else { return PressResult() }
+        guard !matches.isEmpty else { return FindResult() }
         let best = rank(matches[0].element)
         let top = matches.filter { rank($0.element) == best }
-        if top.count > 1, index == nil {
-            return PressResult(candidates: top.map(\.element))
-        }
+        if top.count > 1, index == nil { return FindResult(candidates: top.map(\.element)) }
         let pick = top[min(max(0, (index ?? 1) - 1), top.count - 1)]
-        if AXUIElementPerformAction(pick.ref, kAXPressAction as CFString) == .success {
-            return PressResult(pressed: pick.element)
-        }
-        return PressResult(clickAt: CGPoint(x: pick.element.frame.midX, y: pick.element.frame.midY), candidates: [pick.element])
+        return FindResult(match: Match(element: pick.element, ref: pick.ref))
+    }
+
+    /// Presses a found control. False if it has no press action (then click its centre).
+    nonisolated static func press(_ match: Match) -> Bool {
+        AXUIElementPerformAction(match.ref, kAXPressAction as CFString) == .success
     }
 
     /// Whether an app has at least one window, through Accessibility.

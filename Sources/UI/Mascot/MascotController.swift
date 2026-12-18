@@ -120,6 +120,7 @@ final class MascotController {
             try? await Task.sleep(for: .seconds(2.5))
             guard let self, !Task.isCancelled else { return }
             await self.travel(to: self.home, duration: 0.7)
+            guard !Task.isCancelled else { return }
             self.window?.ignoresMouseEvents = false
             self.model.look = .zero
         }
@@ -171,7 +172,7 @@ final class MascotController {
         let began = Date()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             flightDone = continuation
-            flight = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let raw = min(1, Date().timeIntervalSince(began) / duration)
@@ -189,6 +190,9 @@ final class MascotController {
                     }
                 }
             }
+            // Common modes, so an open menu or a drag doesn't freeze the flight (and the tool call).
+            RunLoop.main.add(timer, forMode: .common)
+            flight = timer
         }
     }
 
