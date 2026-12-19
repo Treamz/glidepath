@@ -11,6 +11,44 @@ enum Guard {
         "com.termius-dmg.mac", "com.panic.prompt3",
     ]
 
+    /// Apps the agent never operates: password and admin prompts, the lock screen.
+    private static let forbidden: Set<String> = [
+        "com.apple.SecurityAgent", "com.apple.coreautha", "com.apple.loginwindow", "com.apple.ScreenSaver.Engine",
+        "com.apple.LocalAuthentication.UIAgent", "com.apple.Passwords", "com.apple.keychainaccess",
+    ]
+
+    /// Apps where sending is personal: risky actions wait for an explicit yes, with no countdown.
+    private static let reviewApps: Set<String> = [
+        "com.apple.mail", "com.apple.MobileSMS", "ru.keepcoder.Telegram", "com.tdesktop.Telegram", "net.whatsapp.WhatsApp",
+        "desktop.WhatsApp", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "org.whispersystems.signal-desktop",
+        "com.microsoft.teams2", "com.microsoft.Outlook", "com.readdle.SparkDesktop", "com.viber.osx", "com.facebook.archon",
+    ]
+
+    /// Why the agent may not act right now, or nil. Checked before every action that clicks or types.
+    static func blockReason(allowTerminals: Bool) -> String? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let id = app.bundleIdentifier ?? ""
+        if forbidden.contains(id) {
+            return "\(app.localizedName ?? "This window") is a password, admin or lock-screen prompt. Glidepath never operates it; ask the user to handle it."
+        }
+        if !allowTerminals, terminals.contains(id) {
+            return "Terminals are not automated (Settings → Behaviour can allow it). Tell the user the command instead."
+        }
+        if id == "com.apple.systempreferences" || id == "com.apple.Settings" {
+            let window = UIElements.focusSummary()["window"]?.lowercased() ?? ""
+            if ["privacy", "конфиденциальн", "users & groups", "пользователи", "passwords", "пароли", "login password"].contains(where: window.contains) {
+                return "System Settings' privacy, user and password panes are off limits: the user must change permissions themselves."
+            }
+        }
+        return nil
+    }
+
+    /// Risky actions in mail and messengers need an explicit yes instead of a countdown.
+    static var frontmostNeedsReview: Bool {
+        guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
+        return reviewApps.contains(id)
+    }
+
     static var frontmostIsTerminal: Bool {
         guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
         return terminals.contains(id)

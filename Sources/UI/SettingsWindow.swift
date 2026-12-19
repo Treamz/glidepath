@@ -9,7 +9,7 @@ final class SettingsWindowController {
 
     func show() {
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 760),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 820),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Glidepath Settings"
             window.isReleasedWhenClosed = false
@@ -94,9 +94,16 @@ private struct SettingsView: View {
                 TextField("Voice (blank = default)", text: $settings.voice)
             }
             Section("Behaviour") {
+                Picker("Shortcut", selection: $settings.hotkey) {
+                    ForEach(HotkeyChoice.allCases) { Text($0.title).tag($0) }
+                }
                 Picker("Action speed", selection: $settings.actionSpeed) {
                     ForEach(ActionSpeed.allCases) { Text($0.title).tag($0) }
                 }
+                Toggle("Allow automating terminals (off: Glidepath tells you the command instead)", isOn: $settings.allowTerminals)
+                Stepper(settings.usageBudgetMinutes == 0 ? "Daily time limit: none"
+                        : "Daily time limit: \(settings.usageBudgetMinutes) min (asks at 50% and 100%)",
+                        value: $settings.usageBudgetMinutes, in: 0...1440, step: 15)
                 Stepper("Pause before sending or deleting: \(Int(settings.confirmSeconds)) s",
                         value: $settings.confirmSeconds, in: 1...10, step: 1)
                 VStack(alignment: .leading) {
@@ -106,6 +113,7 @@ private struct SettingsView: View {
                         .frame(height: 80)
                 }
             }
+            MemorySection()
             Section("Permissions") {
                 permissionRow("Screen Recording", granted: CGPreflightScreenCaptureAccess()) {
                     CGRequestScreenCaptureAccess()
@@ -128,7 +136,7 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 760)
+        .frame(width: 580, height: 820)
     }
 
     @State private var customError: String?
@@ -166,5 +174,48 @@ private struct SettingsView: View {
 
     private func open(_ url: String) {
         if let url = URL(string: url) { NSWorkspace.shared.open(url) }
+    }
+}
+
+/// Permanent memory and recent history, both kept only on this Mac.
+private struct MemorySection: View {
+    @State private var notes: [Memory.Note] = []
+    @State private var tasks: [Memory.TaskEntry] = []
+    @State private var confirmReset = false
+
+    var body: some View {
+        Section("Memory (on this Mac only)") {
+            if notes.isEmpty {
+                Text("Nothing remembered yet. Say “remember that …” and the agent will keep it for every session.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(notes) { note in
+                HStack {
+                    Text(note.text).font(.system(size: 12))
+                    Spacer()
+                    Button { Memory.shared.forget(note.id); reload() } label: { Image(systemName: "trash") }
+                        .buttonStyle(.borderless)
+                }
+            }
+            DisclosureGroup("Recent requests (\(tasks.count))") {
+                ForEach(tasks) { task in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(task.request).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                        Text("\(task.status) · \(task.at.formatted(date: .abbreviated, time: .shortened))\(task.outcome.isEmpty ? "" : " · " + task.outcome)")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }
+            Button("Reset memory and history…", role: .destructive) { confirmReset = true }
+                .confirmationDialog("Delete everything Glidepath remembers and its history?", isPresented: $confirmReset) {
+                    Button("Delete", role: .destructive) { Memory.shared.resetAll(); reload() }
+                }
+        }
+        .onAppear(perform: reload)
+    }
+
+    private func reload() {
+        notes = Memory.shared.notes()
+        tasks = Memory.shared.recentTasks()
     }
 }

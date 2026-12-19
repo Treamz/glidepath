@@ -39,17 +39,80 @@ enum InputDriver {
         }
     }
 
-    static func drag(from start: CGPoint, to end: CGPoint) async {
+    /// Buttons and modifier keys we currently hold down, so `releaseAll` can let go of them.
+    nonisolated(unsafe) private static var heldButtons: Set<UInt32> = []
+    private static let heldLock = NSLock()
+
+    private static func setHeld(_ button: CGMouseButton, _ down: Bool) {
+        heldLock.withLock {
+            if down { heldButtons.insert(button.rawValue) } else { heldButtons.remove(button.rawValue) }
+        }
+    }
+
+    /// Drags through every point of `path` (at least start and end), checking `shouldContinue`
+    /// between steps. If stopped half-way the button is released where it is.
+    @MainActor
+    static func drag(path: [CGPoint], shouldContinue: () -> Bool = { true }) async {
+        guard let start = path.first, path.count >= 2 else { return }
         move(to: start)
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left))
-        let steps = 12
-        for i in 1...steps {
-            let t = CGFloat(i) / CGFloat(steps)
-            let p = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
-            try? await Task.sleep(for: .milliseconds(12))
+        setHeld(.left, true)
+        var last = start
+        defer {
+            post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left))
+            setHeld(.left, false)
         }
-        post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left))
+        for next in path.dropFirst() {
+            let steps = max(4, Int(hypot(next.x - last.x, next.y - last.y) / 25))
+            let from = last
+            for i in 1...steps {
+                guard shouldContinue() else { return }
+                let t = CGFloat(i) / CGFloat(steps)
+                let p = CGPoint(x: from.x + (next.x - from.x) * t, y: from.y + (next.y - from.y) * t)
+                post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
+                last = p
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+
+    @MainActor
+    static func drag(from start: CGPoint, to end: CGPoint) async {
+        await drag(path: [start, end])
+    }
+
+    /// Presses and holds the left button for `milliseconds` (long-press menus, confirm-by-holding).
+    @MainActor
+    static func hold(at point: CGPoint, milliseconds: Int, shouldContinue: () -> Bool = { true }) async {
+        move(to: point)
+        post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left))
+        setHeld(.left, true)
+        let until = Date().addingTimeInterval(Double(max(50, min(5_000, milliseconds))) / 1000)
+        while Date() < until, shouldContinue() { try? await Task.sleep(for: .milliseconds(20)) }
+        post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left))
+        setHeld(.left, false)
+    }
+
+    /// Lets go of every button and modifier we may be holding. Called on Stop and whenever
+    /// the user takes over, so nothing stays pressed behind their back.
+    static func releaseAll() {
+        let location = CGEvent(source: nil)?.location ?? .zero
+        let held = heldLock.withLock { () -> Set<UInt32> in
+            let h = heldButtons
+            heldButtons.removeAll()
+            return h
+        }
+        for raw in held {
+            let button = CGMouseButton(rawValue: raw) ?? .left
+            let type: CGEventType = button == .right ? .rightMouseUp : button == .left ? .leftMouseUp : .otherMouseUp
+            post(CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: button))
+        }
+        // Modifier key-ups are harmless if nothing was down.
+        for code in [kVK_Command, kVK_Shift, kVK_Option, kVK_Control, kVK_RightCommand, kVK_RightShift, kVK_RightOption, kVK_RightControl, kVK_Function] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: UInt16(code), keyDown: false)
+            event?.flags = []
+            post(event)
+        }
     }
 
     static func scroll(at point: CGPoint, dx: Int32, dy: Int32) {
@@ -62,7 +125,7 @@ enum InputDriver {
     /// Types any text, Cyrillic and emoji included, whatever the keyboard layout.
     /// `shouldContinue` is checked between chunks so Stop can cut a long text short.
     @MainActor
-    static func type(_ text: String, shouldContinue: () -> Bool = { true }) async {
+    static func type(_ text: String, delayMilliseconds: Int = 8, shouldContinue: () -> Bool = { true }) async {
         let units = Array(text.utf16)
         var index = 0
         while index < units.count {
@@ -82,7 +145,7 @@ enum InputDriver {
                 post(event)
             }
             index = end
-            try? await Task.sleep(for: .milliseconds(8))
+            try? await Task.sleep(for: .milliseconds(delayMilliseconds))
         }
     }
 

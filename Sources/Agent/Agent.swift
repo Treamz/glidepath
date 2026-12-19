@@ -43,8 +43,17 @@ final class Agent {
     private var claudeToken = 0
     private var stoppedAt = Date.distantPast
     private var claudeLine = ""
+    private var geminiTurnText = ""
     /// Hybrid: Gemini's pending delegate_to_claude call, answered when Claude finishes.
     private var delegateCall: (id: String, owner: LiveClient)?
+
+    private var commandD: Any?
+
+    /// ⌘D: voice ↔ typing. Typing mutes the mic and puts the cursor in the field.
+    private func toggleVoiceTyping() {
+        toggleMic()
+        if hud.model.micMuted { hud.show(); hud.focusField() }
+    }
 
     /// The text agent's name for the HUD: Claude, OpenCode, Codex or Gemini CLI.
     private var operatorName: String { settings.claudeTransport.shortName }
@@ -61,7 +70,21 @@ final class Agent {
         m.onConfirmNow = { [weak self] in self?.executor.resolveConfirmation(true) }
         m.onCancelConfirm = { [weak self] in self?.executor.resolveConfirmation(false) }
         takeover.onDoubleEscape = { [weak self] in self?.stopTask() }
+        // The user grabbing the mouse or keyboard while we act: let go of everything at once.
+        takeover.onUserInput = { [weak self] in
+            guard let self, self.running else { return }
+            if case .acting = self.hud.model.status { InputDriver.releaseAll() }
+        }
         wireMascot()
+        wireUsage()
+        // ⌘D switches between voice and typing while Glidepath is in front.
+        commandD = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let isCommandD = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+                && event.charactersIgnoringModifiers?.lowercased() == "d"
+            guard isCommandD else { return event }
+            MainActor.assumeIsolated { self?.toggleVoiceTyping() }
+            return nil
+        }
     }
 
     // MARK: Mascot
@@ -168,6 +191,67 @@ final class Agent {
         } else {
             startGemini(hybrid: mode == .hybrid)
         }
+        Memory.shared.beginSession(mode: mode.rawValue, agent: mode == .gemini ? "" : settings.claudeTransport.rawValue)
+        usage.start()
+        if usage.mustAsk { askToContinueUsage(percent: usage.percent) }
+        watchFrontmostApp()
+        if let unfinished = Memory.shared.unfinishedTask() {
+            pendingResume = unfinished
+            hud.model.modelLine = "Unfinished from before: “\(unfinished.request.prefix(80))”. Say or type “continue” to pick it up."
+        }
+    }
+
+    // MARK: Usage, memory, context
+
+    private let usage = UsageMeter()
+    private var pendingResume: Memory.TaskEntry?
+    private var appObserver: NSObjectProtocol?
+    private var lastRequest = ""
+    private static let resumeWords: Set<String> = ["continue", "resume", "продолжи", "продолжай", "продолжить"]
+
+    private func wireUsage() {
+        usage.onEvent = { [weak self] event in
+            guard let self, self.running else { return }
+            switch event {
+            case .notice(let p):
+                self.mascot.say("\(p)% of today's Glidepath time used", user: false, hold: 20)
+                if !self.mascot.isVisible { self.hud.model.modelLine = "\(p)% of today's time used." }
+            case .askToContinue(let p):
+                self.askToContinueUsage(percent: p)
+            }
+        }
+        hud.model.onContinueUsage = { [weak self] in
+            guard let self else { return }
+            self.usage.allowContinue()
+            self.hud.model.usagePrompt = nil
+            if self.hud.model.micMuted { self.toggleMic() }
+        }
+    }
+
+    /// At 50 % and 100 % of the daily budget: stop the task, mute, and ask.
+    private func askToContinueUsage(percent: Int) {
+        stopTask()
+        if !hud.model.micMuted { toggleMic() }
+        hud.model.usagePrompt = percent >= 100
+            ? "Today's Glidepath time is used up. Continue anyway?"
+            : "You've used \(percent)% of today's Glidepath time. Continue?"
+        hud.show()
+    }
+
+    /// Tells Gemini when the user switches apps, as context it doesn't have to answer.
+    private func watchFrontmostApp() {
+        if let appObserver { NSWorkspace.shared.notificationCenter.removeObserver(appObserver) }
+        appObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let name = app?.localizedName ?? ""
+            let ours = app?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+            MainActor.assumeIsolated {
+                guard let self, self.running, !ours, !name.isEmpty else { return }
+                self.client?.sendContext("[Context, no reply needed: the user is now in \(name).]")
+            }
+        }
     }
 
     private func readinessProblem(for mode: BrainMode) -> String? {
@@ -197,6 +281,12 @@ final class Agent {
 
     /// Disarm everything: pending actions, the countdown, media, sockets and Claude.
     private func teardown() {
+        InputDriver.releaseAll()
+        usage.stop()
+        if running { Memory.shared.endSession() }
+        if let appObserver { NSWorkspace.shared.notificationCenter.removeObserver(appObserver) }
+        appObserver = nil
+        hud.model.usagePrompt = nil
         epoch += 1
         executor.resolveConfirmation(false)
         actionQueue?.cancel()
@@ -242,6 +332,10 @@ final class Agent {
         self.client = client
         client.connect()
         screen.onFrame = { [weak self] jpeg in self?.client?.sendFrame(jpeg) }
+        screen.onDisplayChange = { [weak self] number, total in
+            guard total > 1 else { return }
+            self?.client?.sendContext("[Context, no reply needed: the frames now show display \(number) of \(total), where the user's active window is. Coordinates refer to this display.]")
+        }
     }
 
     private func startGeminiMedia() {
@@ -302,6 +396,8 @@ final class Agent {
             speakingUntil = max(speakingUntil, Date()) + seconds
             if case .acting = hud.model.status {} else { hud.model.status = .speaking }
         case .userTranscript(let text):
+            Metrics.userRequestEnded()
+            geminiTurnText += text
             // Speech that overlaps the Stop itself must not unlatch it; speech a couple of
             // seconds later does, even if Gemini never closed its turn.
             if !awaitingTurnAfterStop || Date().timeIntervalSince(stoppedAt) > 2 {
@@ -317,6 +413,12 @@ final class Agent {
             speakingUntil = .distantPast
             hud.model.status = claude?.isBusy == true ? .thinking : .listening
         case .turnComplete:
+            let said = geminiTurnText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !said.isEmpty {
+                Memory.shared.beginTask(said)
+                Memory.shared.finishLatestTask(outcome: hud.model.modelLine, status: "done")
+            }
+            geminiTurnText = ""
             hud.model.userLine = ""
             awaitingTurnAfterStop = false
             turnToken += 1
@@ -353,6 +455,7 @@ final class Agent {
     }
 
     private func enqueue(_ calls: [ToolCall]) {
+        if let first = calls.first { Metrics.toolCalled(first.name) }
         let previous = actionQueue
         let startEpoch = epoch
         // Answers go to the session that asked, never to one opened later.
@@ -497,6 +600,7 @@ final class Agent {
         guard running, epoch == runEpoch, !stopLatched, claude?.acceptsTools == true else {
             return ToolOutcome(json: ["error": "Stopped by the user. Do not continue."])
         }
+        Metrics.toolCalled(name)
         let outcome = await executor.execute(name, args, space: .screenshot) { [weak self] in
             guard let self else { return false }
             return self.epoch == runEpoch && !self.stopLatched && self.claudeToken == token
@@ -518,6 +622,10 @@ final class Agent {
 
     private func claudeFinished(_ result: Result<String, Error>) {
         guard running else { return }
+        switch result {
+        case .success(let text): Memory.shared.finishLatestTask(outcome: text.isEmpty ? claudeLine : text, status: "done")
+        case .failure(let error): Memory.shared.finishLatestTask(outcome: error.localizedDescription, status: "failed")
+        }
         if let call = delegateCall {
             // Hybrid: report back to Gemini, which tells the user.
             delegateCall = nil
@@ -598,7 +706,29 @@ final class Agent {
         // While a reply is being read aloud, a phrase that repeats it is our own echo, not the user.
         if let speaker, Date() < speaker.speakingUntil, claudeLine.lowercased().contains(bare), bare.count > 3 { return }
         stopLatched = false
-        sendToClaude(text)
+        agentRequest(text)
+    }
+
+    /// A new request for the text agent. If it is busy, this is steering: the current task is
+    /// interrupted and the agent is redirected, told what it was doing before.
+    private func agentRequest(_ said: String) {
+        Metrics.userRequestEnded()
+        var text = said
+        let bare = said.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        if Self.resumeWords.contains(bare), let resume = pendingResume {
+            text = resume.request
+            Memory.shared.markResumed(resume.id)
+            pendingResume = nil
+        }
+        var message = text
+        if claude?.isBusy == true {
+            Log.info("steering: interrupting the current task")
+            cancelClaude()
+            message = "The user interrupted the previous request (\"\(lastRequest.prefix(200))\") with a new one. Follow this instead: \(text)"
+        }
+        lastRequest = text
+        Memory.shared.beginTask(text)
+        sendToClaude(message)
     }
 
     // MARK: User controls
@@ -617,8 +747,10 @@ final class Agent {
         // Hand the keyboard back to the app underneath, so keys sent later don't land in our field.
         hud.yieldFocus()
         if activeMode == .claude {
-            sendToClaude(text)
+            agentRequest(text)
         } else {
+            Metrics.userRequestEnded()
+            geminiTurnText += text + " "
             client?.sendText(text)
         }
     }
@@ -632,6 +764,8 @@ final class Agent {
     /// Stop the current task but keep the session open.
     func stopTask() {
         guard running else { return }
+        InputDriver.releaseAll()
+        Memory.shared.finishLatestTask(outcome: "Stopped by the user", status: "stopped")
         epoch += 1
         stopLatched = true
         awaitingTurnAfterStop = activeMode != .claude

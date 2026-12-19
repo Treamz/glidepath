@@ -37,16 +37,38 @@ final class ActionExecutor {
 
     // MARK: Running a tool
 
+    /// Tools that click, type or otherwise change what's on screen.
+    private static let actingTools: Set<String> = [
+        "click", "press_element", "type_text", "press_keys", "scroll", "drag", "hold", "hover",
+        "set_value", "secondary_action", "paste",
+    ]
+
     /// `isCurrent` turns false when the user presses Stop; long actions check it between steps.
+    /// Every result is passed through the secret redactor before any model sees it.
     func execute(_ name: String, _ a: [String: Any], space: CoordinateSpace,
                  isCurrent: @escaping @MainActor () -> Bool) async -> ToolOutcome {
+        let started = Date()
+        var outcome: ToolOutcome
+        if Self.actingTools.contains(name), let reason = Guard.blockReason(allowTerminals: settings.allowTerminals) {
+            Log.info("blocked \(name): sensitive app")
+            outcome = fail(reason)
+        } else {
+            outcome = await perform(name, a, space: space, isCurrent: isCurrent)
+        }
+        outcome.json = Redactor.redact(json: outcome.json) as? [String: Any] ?? outcome.json
+        Metrics.action(name, applyMs: Int(Date().timeIntervalSince(started) * 1000), ok: !outcome.isError)
+        return outcome
+    }
+
+    private func perform(_ name: String, _ a: [String: Any], space: CoordinateSpace,
+                         isCurrent: @escaping @MainActor () -> Bool) async -> ToolOutcome {
         let speed = settings.actionSpeed.travel
         // Missing coordinates would otherwise default to a corner of the screen.
         if let spec = Self.specs[name] {
             let missing = spec.params.filter { $0.required && a[$0.name] == nil }.map(\.name)
             if !missing.isEmpty { return fail("Missing \(missing.joined(separator: ", ")). Call \(name) again with them.") }
         }
-        let needsAX = ["click", "press_element", "type_text", "press_keys", "scroll", "drag"].contains(name)
+        let needsAX = Self.actingTools.contains(name)
         if needsAX, !AXIsProcessTrusted() {
             return fail("Glidepath has no Accessibility permission, so it cannot click or type. Show the user instead, and tell them to allow it in Settings.")
         }
@@ -146,7 +168,7 @@ final class ActionExecutor {
                 return cancelled()
             }
             guard isCurrent() else { return stopped() }
-            await InputDriver.type(text, shouldContinue: isCurrent)
+            await InputDriver.type(text, delayMilliseconds: settings.actionSpeed.textDelay, shouldContinue: isCurrent)
             var outcome = await afterAction(settle: 200)
             // Let the model check the text really landed, instead of assuming it did.
             let probe = String(text.suffix(24)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -191,12 +213,87 @@ final class ActionExecutor {
 
         case "drag":
             let from = point(a, "from_x", "from_y", space), to = point(a, "to_x", "to_y", space)
+            // Optional waypoints in between, for sliders, drawing, or routing around things.
+            let via = (a["via"] as? [[String: Any]] ?? []).map { point($0, "x", "y", space) }
+            let path = [from] + via + [to]
             hud.model.status = .acting("Dragging")
             await overlay.glide(to: from, duration: speed)
             guard isCurrent() else { return stopped() }
-            await withCursorRestored(at: [from, to]) { await InputDriver.drag(from: from, to: to) }
+            await withCursorRestored(at: path) { await InputDriver.drag(path: path, shouldContinue: isCurrent) }
             await overlay.glide(to: to, duration: 0)
             return await afterAction()
+
+        case "hold":
+            let p = point(a, "x", "y", space)
+            let ms = integer(a, "milliseconds", 800)
+            hud.model.status = .acting("Holding")
+            await overlay.glide(to: p, label: string(a, "label"), duration: speed)
+            if bool(a, "irreversible"), !(await confirm(string(a, "summary", fallback: "Hold"), isCurrent)) { return cancelled() }
+            guard isCurrent() else { return stopped() }
+            await withCursorRestored(at: [p]) { await InputDriver.hold(at: p, milliseconds: ms, shouldContinue: isCurrent) }
+            return await afterAction(settle: 250)
+
+        case "hover":
+            // Moves the real pointer and leaves it there, for menus and tooltips that open on hover.
+            let p = point(a, "x", "y", space)
+            hud.model.status = .acting("Hovering")
+            await overlay.glide(to: p, label: string(a, "label"), duration: speed)
+            guard isCurrent() else { return stopped() }
+            takeover.markOwnInput()
+            InputDriver.move(to: p)
+            takeover.markOwnInput()
+            return await afterAction(settle: 400)
+
+        case "set_value":
+            let label = string(a, "label")
+            let value = (a["value"] as? String) ?? ""
+            hud.model.status = .acting("Filling \(label)")
+            let index = a["index"] != nil ? integer(a, "index", 1) : nil
+            let found = await Task.detached {
+                UIElements.find(label: label, role: nil, index: index, deadline: Date().addingTimeInterval(2.5))
+            }.value
+            guard isCurrent() else { return stopped() }
+            guard let match = found.match else {
+                return found.candidates.isEmpty ? fail("No field named \"\(label)\" found.")
+                    : fail("Several fields match \"\(label)\"; call set_value again with index.")
+            }
+            await overlay.glide(to: CGPoint(x: match.element.frame.midX, y: match.element.frame.midY), label: label, duration: speed)
+            guard isCurrent() else { return stopped() }
+            let ok = await Task.detached { UIElements.setValue(match, value) }.value
+            return ok ? await afterAction(settle: 150) : fail("That field doesn't accept a value directly; click it and use type_text.")
+
+        case "secondary_action":
+            let label = string(a, "label")
+            hud.model.status = .acting("Opening the menu of \(label)")
+            let found = await Task.detached {
+                UIElements.find(label: label, role: nil, index: nil, deadline: Date().addingTimeInterval(2.5))
+            }.value
+            guard isCurrent() else { return stopped() }
+            guard let match = found.match else { return fail("No control named \"\(label)\" found.") }
+            let target = CGPoint(x: match.element.frame.midX, y: match.element.frame.midY)
+            await overlay.glide(to: target, label: label, duration: speed)
+            guard isCurrent() else { return stopped() }
+            if !(await Task.detached { UIElements.showMenu(match) }.value) {
+                await withCursorRestored(at: [target]) { InputDriver.click(at: target, right: true) }
+            }
+            return await afterAction(settle: 300)
+
+        case "paste":
+            // Long or formatted text goes in through the clipboard, which is put back afterwards.
+            let text = (a["text"] as? String) ?? ""
+            hud.model.status = .acting("Pasting")
+            let risky = bool(a, "irreversible") || (Guard.frontmostIsTerminal && text.contains("\n"))
+            if risky, !(await confirm(string(a, "summary", fallback: "Paste: \(text.prefix(60))"), isCurrent)) { return cancelled() }
+            guard isCurrent() else { return stopped() }
+            let board = NSPasteboard.general
+            let saved = board.string(forType: .string)
+            board.clearContents()
+            board.setString(text, forType: .string)
+            _ = InputDriver.press(combo: "cmd+v")
+            try? await Task.sleep(for: .milliseconds(350))
+            board.clearContents()
+            if let saved { board.setString(saved, forType: .string) }
+            return await afterAction(settle: 150)
 
         case "open_app":
             let appName = string(a, "name")
@@ -233,12 +330,16 @@ final class ActionExecutor {
 
         case "screenshot":
             hud.model.status = .acting("Looking")
-            guard let jpeg = await ScreenStreamer.snapshot(maxSide: CoordinateSpace.claudeMaxSide) else {
+            activeDisplay = await Task.detached { Displays.active() }.value
+            guard let jpeg = await ScreenStreamer.snapshot(maxSide: CoordinateSpace.claudeMaxSide, display: activeDisplay) else {
                 return fail("Could not capture the screen. Is Screen Recording allowed?")
             }
             var outcome = ok()
             outcome.imageJPEG = jpeg
             return outcome
+
+        case "remember":
+            return ToolOutcome(json: ["result": Memory.shared.remember(string(a, "note"))])
 
         case "wait":
             let seconds = max(0.3, min(5, double(a, "seconds", 1)))
@@ -255,13 +356,16 @@ final class ActionExecutor {
 
     /// The frontmost window as compact lines Claude can act on without a picture.
     func screenContext(space: CoordinateSpace) async -> String {
+        activeDisplay = await Task.detached { Displays.active() }.value
         let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"
         guard AXIsProcessTrusted() else { return "Frontmost app: \(front). (No Accessibility permission, so no element list.)" }
         let (app, elements) = await Self.readElements(query: "", limit: 150)
         let b = screenBounds
         let size = toSpace(CGPoint(x: b.maxX, y: b.maxY), space)
-        var lines = ["Frontmost app: \(app.isEmpty ? front : app). Screen is \(Int(size.x))x\(Int(size.y)) in your coordinates."]
-        for e in elements {
+        let displays = Displays.all().count
+        let which = displays > 1 ? " (display \(Displays.index(of: activeDisplay)) of \(displays))" : ""
+        var lines = ["Frontmost app: \(app.isEmpty ? front : app). Screen\(which) is \(Int(size.x))x\(Int(size.y)) in your coordinates."]
+        for e in elements where screenBounds.intersects(e.frame) {
             let c = toSpace(CGPoint(x: e.frame.midX, y: e.frame.midY), space)
             // Labels are untrusted page text: keep them on one line and unable to close the tag.
             let label = e.label.replacingOccurrences(of: "\"", with: "'")
@@ -284,8 +388,10 @@ final class ActionExecutor {
 
     private func confirm(_ summary: String, _ isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
         resolveConfirmation(false) // never two at once
-        var left = Int(settings.confirmSeconds.rounded())
-        hud.model.confirmation = PendingConfirmation(summary: summary, secondsLeft: left)
+        // In mail and messengers there is no countdown: it waits for an explicit yes (Review).
+        let explicit = Guard.frontmostNeedsReview
+        var left = explicit ? 0 : Int(settings.confirmSeconds.rounded())
+        hud.model.confirmation = PendingConfirmation(summary: summary, secondsLeft: left, explicit: explicit)
         hud.show()
         let ticker = Task { @MainActor [weak self] in
             while left > 0 {
@@ -368,6 +474,9 @@ final class ActionExecutor {
     /// If the user is using the mouse or keyboard, wait for them to stop (up to 12 s).
     private func waitForUserToLetGo(_ isCurrent: @MainActor () -> Bool) async -> ToolOutcome? {
         guard takeover.userIsActive else { return nil }
+        // The user comes first: let go of anything we hold, then wait.
+        InputDriver.releaseAll()
+        Log.info("user_interrupted: \(takeover.lastKind)")
         hud.model.status = .paused("You have control — I'll wait")
         let deadline = Date().addingTimeInterval(12)
         while takeover.userIsActive {
@@ -421,7 +530,12 @@ final class ActionExecutor {
 
     // MARK: Coordinates
 
-    private var screenBounds: CGRect { CGDisplayBounds(CGMainDisplayID()) }
+    /// The display the agent works on. Gemini: the one the stream shows. Claude and other text
+    /// agents: the one picked when the window was last read or photographed.
+    private var activeDisplay: CGDirectDisplayID = CGMainDisplayID()
+    private var screenBounds: CGRect {
+        CGDisplayBounds(screen.isStreaming ? screen.displayID : activeDisplay)
+    }
 
     /// Screenshot pixels per screen point in Claude's space.
     private var screenshotScale: CGFloat {

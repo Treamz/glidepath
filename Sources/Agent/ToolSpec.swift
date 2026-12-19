@@ -3,7 +3,7 @@ import Foundation
 /// One tool, described once and rendered for Gemini (OpenAPI-style uppercase types),
 /// Claude's Messages API and MCP (JSON Schema).
 struct ToolSpec {
-    enum Kind { case number, integer, string, boolean, choice([String]) }
+    enum Kind { case number, integer, string, boolean, choice([String]), points }
     struct Param {
         let name: String
         let kind: Kind
@@ -42,6 +42,11 @@ struct ToolSpec {
             case .string: prop["type"] = t("string")
             case .boolean: prop["type"] = t("boolean")
             case .choice(let values): prop["type"] = t("string"); prop["enum"] = values
+            case .points:
+                prop["type"] = t("array")
+                prop["items"] = ["type": t("object"),
+                                 "properties": ["x": ["type": t("number")], "y": ["type": t("number")]],
+                                 "required": ["x", "y"]]
             }
             properties[p.name] = prop
         }
@@ -103,9 +108,28 @@ enum ToolSpecs {
                   params: [p("x", .number, "X, \(xy)", true), p("y", .number, "Y, \(xy)", true),
                            p("direction", .choice(["up", "down", "left", "right"]), "Direction", true), p("amount", .integer, "Lines, default 5")],
                   acts: true),
-            .init(name: "drag", description: "Drag with the left button from one point to another.",
+            .init(name: "drag", description: "Drag with the left button from one point to another, optionally through waypoints.",
                   params: [p("from_x", .number, "Start X", true), p("from_y", .number, "Start Y", true),
-                           p("to_x", .number, "End X", true), p("to_y", .number, "End Y", true)],
+                           p("to_x", .number, "End X", true), p("to_y", .number, "End Y", true),
+                           p("via", .points, "Optional points to pass through on the way, same units")],
+                  acts: true),
+            .init(name: "hold", description: "Press and hold the left button at a point (long-press menus, hold-to-confirm).",
+                  params: [p("x", .number, "X, \(xy)", true), p("y", .number, "Y, \(xy)", true),
+                           p("milliseconds", .integer, "How long to hold, 50-5000, default 800"), p("label", .string, "What is held"),
+                           p("irreversible", .boolean, "True if this confirms something irreversible"), p("summary", .string, "What will happen")],
+                  acts: true),
+            .init(name: "hover", description: "Move the real mouse pointer to a point and leave it there, to open menus or tooltips that appear on hover.",
+                  params: [p("x", .number, "X, \(xy)", true), p("y", .number, "Y, \(xy)", true), p("label", .string, "What is hovered")],
+                  acts: true),
+            .init(name: "set_value", description: "Fill a text field by its label directly, without typing keystrokes. Fast and reliable for forms; not for password fields.",
+                  params: [p("label", .string, "The field's label or placeholder", true), p("value", .string, "Text to put in it", true),
+                           p("index", .integer, "Which match when several fields share the label")],
+                  acts: true),
+            .init(name: "secondary_action", description: "Open the context menu of a named control (like a right-click on it).",
+                  params: [p("label", .string, "The control's visible name", true)], acts: true),
+            .init(name: "paste", description: "Paste text into the focused field through the clipboard (the clipboard is restored afterwards). Better than type_text for long or formatted text.",
+                  params: [p("text", .string, "Text to paste", true),
+                           p("irreversible", .boolean, "True if pasting this sends something"), p("summary", .string, "What will happen")],
                   acts: true),
             .init(name: "open_app", description: "Open or bring to front a Mac app by name, like \"Safari\", \"Notes\", \"System Settings\".",
                   params: [p("name", .string, "App name", true)], acts: true),
@@ -115,6 +139,8 @@ enum ToolSpecs {
                   params: [p("query", .string, "Optional text to filter by, like \"Send\" or \"Dark\"")], acts: false),
             .init(name: "wait", description: "Wait for the screen to settle, for example while a page loads.",
                   params: [p("seconds", .number, "0.5 to 5", true)], acts: false),
+            .init(name: "remember", description: "Save a short note to permanent memory when the user asks you to remember something (a preference, a name, a habit). It is shown to you in every later session.",
+                  params: [p("note", .string, "The note, one sentence", true)], acts: false),
         ]
     }
 
@@ -137,6 +163,7 @@ enum ToolSpecs {
         params: [], acts: false)
 }
 
+@MainActor
 enum Prompts {
     static func gemini(custom: String, hybrid: Bool) -> String {
         var text = """
@@ -199,6 +226,9 @@ enum Prompts {
     }
 
     private static let sharedRules = """
+    - If the user starts a new request or changes their mind while you work, drop what you were doing and \
+    follow the new request.
+    - When the user asks you to remember something, call remember with a one-sentence note.
     - Every action result reports "focused": the frontmost app, its window, and the focused control with its \
     text. Check it. After typing, "typed_text_visible" says whether your text is really there. Never tell the \
     user something is done unless a result or the screen confirms it; if it is not confirmed, look again or \
@@ -217,6 +247,7 @@ enum Prompts {
 
     private static func withCustom(_ text: String, _ custom: String) -> String {
         let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? text : text + "\n\nThe user's own instructions:\n\(trimmed)"
+        let base = trimmed.isEmpty ? text : text + "\n\nThe user's own instructions:\n\(trimmed)"
+        return base + Memory.shared.promptSection()
     }
 }

@@ -37,7 +37,8 @@ struct MascotView: View {
     @ViewBuilder
     private func character(at t: Double) -> some View {
         let face = faceState(at: t)
-        let bob = sin(t * 2.1) * model.size * 0.04
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let bob = still ? 0 : sin(t * 2.1) * model.size * 0.04
         ZStack {
             // Mood glow under the character.
             Circle()

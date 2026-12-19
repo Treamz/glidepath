@@ -21,15 +21,36 @@ final class OverlayModel: ObservableObject {
     @Published var pulse = 0
 }
 
-/// A transparent, click-through window over the whole main display.
+/// Transparent, click-through windows over every display. Drawings use global coordinates;
+/// each window shows the part that falls on its screen.
 @MainActor
 final class OverlayController {
     let model = OverlayModel()
-    private var window: NSWindow?
+    private var windows: [NSWindow] = []
+    private var screenObserver: NSObjectProtocol?
 
     func show() {
-        if window == nil {
-            let frame = NSScreen.screens.first?.frame ?? .zero
+        if windows.isEmpty || windows.count != NSScreen.screens.count { rebuild() }
+        windows.forEach { $0.orderFrontRegardless() }
+        if screenObserver == nil {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.windows.isEmpty else { return }
+                    self.rebuild()
+                    self.windows.forEach { $0.orderFrontRegardless() }
+                }
+            }
+        }
+    }
+
+    private func rebuild() {
+        windows.forEach { $0.orderOut(nil) }
+        windows.removeAll()
+        guard let main = NSScreen.screens.first else { return }
+        for screen in NSScreen.screens {
+            let frame = screen.frame
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isOpaque = false
             window.backgroundColor = .clear
@@ -37,15 +58,16 @@ final class OverlayController {
             window.ignoresMouseEvents = true
             window.level = .screenSaver
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            window.contentView = NSHostingView(rootView: OverlayView(model: model, screenHeight: frame.height))
-            self.window = window
+            // This screen's top-left corner in global top-left points.
+            let origin = CGPoint(x: frame.minX, y: main.frame.maxY - frame.maxY)
+            window.contentView = NSHostingView(rootView: OverlayView(model: model, origin: origin))
+            window.setFrame(frame, display: true)
+            windows.append(window)
         }
-        window?.setFrame(NSScreen.screens.first?.frame ?? .zero, display: true)
-        window?.orderFrontRegardless()
     }
 
     func hide() {
-        window?.orderOut(nil)
+        windows.forEach { $0.orderOut(nil) }
         model.pointer = nil
         model.target = nil
         model.annotations.removeAll()
@@ -95,7 +117,8 @@ final class OverlayController {
 
 private struct OverlayView: View {
     @ObservedObject var model: OverlayModel
-    let screenHeight: CGFloat
+    /// This window's screen's top-left in global points; drawings are shifted by it.
+    let origin: CGPoint
     private let accent = Color(red: 0.36, green: 0.55, blue: 1.0)
 
     var body: some View {
@@ -115,6 +138,7 @@ private struct OverlayView: View {
                     .allowsHitTesting(false)
             }
         }
+        .offset(x: -origin.x, y: -origin.y)
         .ignoresSafeArea()
     }
 

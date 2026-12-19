@@ -14,6 +14,14 @@ enum ActionSpeed: String, CaseIterable, Identifiable, Sendable {
         case .fast: "Fast"
         }
     }
+    /// Pause between typed chunks, in milliseconds.
+    var textDelay: Int {
+        switch self {
+        case .deliberate: 30
+        case .balanced: 8
+        case .fast: 1
+        }
+    }
     /// Seconds the ghost pointer takes to reach its target.
     var travel: Double {
         switch self {
@@ -61,6 +69,20 @@ enum ClaudeTransport: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The shortcut that opens Glidepath.
+enum HotkeyChoice: String, CaseIterable, Identifiable, Sendable {
+    case controlOptionSpace, controlSpace, commandShiftSpace, optionSpace
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .controlOptionSpace: "⌃⌥Space"
+        case .controlSpace: "⌃Space (turn off the input-source shortcut first)"
+        case .commandShiftSpace: "⇧⌘Space"
+        case .optionSpace: "⌥Space"
+        }
+    }
+}
+
 @MainActor
 final class Settings: ObservableObject {
     static let shared = Settings()
@@ -68,7 +90,15 @@ final class Settings: ObservableObject {
 
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var voice: String { didSet { defaults.set(voice, forKey: "voice") } }
-    @Published var customInstructions: String { didSet { defaults.set(customInstructions, forKey: "customInstructions") } }
+    @Published var customInstructions: String {
+        didSet {
+            // At most 32 KB, like the reference product.
+            if customInstructions.utf8.count > 32_768 {
+                customInstructions = String(decoding: Data(customInstructions.utf8).prefix(32_768), as: UTF8.self)
+            }
+            defaults.set(customInstructions, forKey: "customInstructions")
+        }
+    }
     @Published var actionSpeed: ActionSpeed { didSet { defaults.set(actionSpeed.rawValue, forKey: "actionSpeed") } }
     @Published var confirmSeconds: Double { didSet { defaults.set(confirmSeconds, forKey: "confirmSeconds") } }
     @Published var mode: BrainMode { didSet { defaults.set(mode.rawValue, forKey: "mode") } }
@@ -96,6 +126,12 @@ final class Settings: ObservableObject {
             Keychain.write(self.anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines), account: "anthropic-api-key")
         }
     }
+
+    @Published var hotkey: HotkeyChoice { didSet { defaults.set(hotkey.rawValue, forKey: "hotkey") } }
+    /// Terminals are not automated unless the user allows it.
+    @Published var allowTerminals: Bool { didSet { defaults.set(allowTerminals, forKey: "allowTerminals") } }
+    /// Daily listening-and-acting budget in minutes; 0 = no limit.
+    @Published var usageBudgetMinutes: Int { didSet { defaults.set(usageBudgetMinutes, forKey: "usageBudgetMinutes") } }
 
     // MARK: Mascot
 
@@ -176,6 +212,9 @@ final class Settings: ObservableObject {
         actionSpeed = ActionSpeed(rawValue: defaults.string(forKey: "actionSpeed") ?? "") ?? .balanced
         let seconds = defaults.double(forKey: "confirmSeconds")
         confirmSeconds = seconds > 0 ? seconds : 3
+        hotkey = HotkeyChoice(rawValue: defaults.string(forKey: "hotkey") ?? "") ?? .controlOptionSpace
+        allowTerminals = defaults.object(forKey: "allowTerminals") as? Bool ?? false
+        usageBudgetMinutes = defaults.object(forKey: "usageBudgetMinutes") as? Int ?? 120
         mascotEnabled = defaults.object(forKey: "mascotEnabled") as? Bool ?? true
         mascotFlies = defaults.object(forKey: "mascotFlies") as? Bool ?? true
         mascotBubble = defaults.object(forKey: "mascotBubble") as? Bool ?? true

@@ -32,7 +32,7 @@ enum UIElements {
         enableWebAccessibility(root, pid: pid)
         var found: [(Element, AXUIElement)] = []
         let needle = query?.lowercased().trimmingCharacters(in: .whitespaces) ?? ""
-        let screen = CGDisplayBounds(CGMainDisplayID())
+        let screen = Displays.union
 
         var queue: [(AXUIElement, Int)] = []
         if let window: AXUIElement = attribute(root, kAXFocusedWindowAttribute) { queue.append((window, 0)) }
@@ -125,6 +125,18 @@ enum UIElements {
     /// Presses a found control. False if it has no press action (then click its centre).
     nonisolated static func press(_ match: Match) -> Bool {
         AXUIElementPerformAction(match.ref, kAXPressAction as CFString) == .success
+    }
+
+    /// Sets a text field's value directly (no keystrokes). False if the field won't take it.
+    nonisolated static func setValue(_ match: Match, _ value: String) -> Bool {
+        if match.element.role == "SecureTextField" { return false } // passwords are the user's
+        AXUIElementSetAttributeValue(match.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return AXUIElementSetAttributeValue(match.ref, kAXValueAttribute as CFString, value as CFString) == .success
+    }
+
+    /// Opens the control's context menu (its secondary action).
+    nonisolated static func showMenu(_ match: Match) -> Bool {
+        AXUIElementPerformAction(match.ref, kAXShowMenuAction as CFString) == .success
     }
 
     /// Whether an app has at least one window, through Accessibility.

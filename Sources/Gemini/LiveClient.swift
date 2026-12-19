@@ -114,6 +114,12 @@ final class LiveClient {
         sendOrQueue(["realtimeInput": ["text": text]])
     }
 
+    /// Background context that should not trigger a reply (turnComplete false).
+    func sendContext(_ text: String) {
+        guard isSetUp else { return }
+        send(["clientContent": ["turns": [["role": "user", "parts": [["text": text]]]], "turnComplete": false]])
+    }
+
     func sendToolResponses(_ responses: [[String: Any]]) {
         guard !responses.isEmpty else { return }
         sendOrQueue(["toolResponse": ["functionResponses": responses]])

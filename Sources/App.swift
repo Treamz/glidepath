@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 
 @main
 @MainActor
@@ -21,12 +22,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Writing to a Claude Code process that just died must fail quietly, not kill the app.
         signal(SIGPIPE, SIG_IGN)
         agent = Agent()
-        hotKey = HotKey.defaultToggle { [weak self] in self?.agent.toggle() }
+        registerHotKey()
+        hotKeyWatch = Settings.shared.$hotkey.dropFirst().removeDuplicates().sink { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.registerHotKey() } }
+        }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "Glidepath")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Open Glidepath  ⌃⌥Space", action: #selector(open), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Open Glidepath", action: #selector(open), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Stop Task", action: #selector(stopTask), keyEquivalent: "").target = self
         menu.addItem(withTitle: "End Session", action: #selector(endSession), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -35,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Quit Glidepath", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
+        registerHotKey()
 
         let s = Settings.shared
         if (s.mode != .claude && s.apiKey.isEmpty) || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() {
@@ -47,6 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         agent.settingsWindow.show()
         return false
+    }
+
+    private var hotKeyWatch: AnyCancellable?
+
+    private func registerHotKey() {
+        hotKey?.unregister()
+        hotKey = HotKey.make(Settings.shared.hotkey) { [weak self] in self?.agent.toggle() }
+        statusItem?.menu?.items.first?.title = "Open Glidepath  \(Settings.shared.hotkey.title.components(separatedBy: " ").first ?? "")"
     }
 
     func applicationWillTerminate(_ notification: Notification) {

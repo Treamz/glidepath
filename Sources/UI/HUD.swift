@@ -22,6 +22,8 @@ enum AgentStatus: Equatable {
 struct PendingConfirmation: Equatable {
     var summary: String
     var secondsLeft: Int
+    /// Review: waits for the user's yes instead of counting down.
+    var explicit = false
 }
 
 @MainActor
@@ -37,6 +39,11 @@ final class HUDModel: ObservableObject {
     @Published var confirmation: PendingConfirmation?
     @Published var expanded = false
     @Published var modeTitle = ""
+    /// Daily budget pause: the question, with a Continue button.
+    @Published var usagePrompt: String?
+    var onContinueUsage: () -> Void = {}
+    /// Bumped to move keyboard focus into the text field (⌘D to typing).
+    @Published var focusRequest = 0
 
     var onSubmit: (String) -> Void = { _ in }
     var onStop: () -> Void = {}
@@ -130,6 +137,13 @@ final class HUDController {
         panel?.ignoresMouseEvents = value
     }
 
+    /// Puts the keyboard in the bar's text field.
+    func focusField() {
+        NSApp.activate()
+        panel?.makeKey()
+        model.focusRequest += 1
+    }
+
     /// True if the bar covers this point (global screen points, top-left origin).
     func covers(_ point: CGPoint) -> Bool {
         guard let panel, panel.isVisible, let main = NSScreen.screens.first else { return false }
@@ -216,11 +230,22 @@ private struct HUDView: View {
             if let confirm = model.confirmation {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
-                    Text("\(confirm.summary) — in \(confirm.secondsLeft)s")
+                    Text(confirm.explicit ? "Review: \(confirm.summary)" : "\(confirm.summary) — in \(confirm.secondsLeft)s")
                         .font(.system(size: 12, weight: .medium)).lineLimit(2)
                     Spacer()
                     Button("Cancel", action: model.onCancelConfirm).keyboardShortcut(.cancelAction)
-                    Button("Do it now", action: model.onConfirmNow).keyboardShortcut(.defaultAction)
+                    Button(confirm.explicit ? "Do it" : "Do it now", action: model.onConfirmNow).keyboardShortcut(.defaultAction)
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.15)))
+            }
+
+            if let usage = model.usagePrompt {
+                HStack(spacing: 8) {
+                    Image(systemName: "hourglass").foregroundStyle(.orange)
+                    Text(usage).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                    Spacer()
+                    Button("Continue", action: model.onContinueUsage).keyboardShortcut(.defaultAction)
                 }
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.15)))
@@ -244,6 +269,7 @@ private struct HUDView: View {
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.06)))
                 .focused($fieldFocused)
+                .onChange(of: model.focusRequest) { fieldFocused = true }
                 .onSubmit {
                     let text = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return }

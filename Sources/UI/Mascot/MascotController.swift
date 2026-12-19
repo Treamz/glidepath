@@ -104,7 +104,7 @@ final class MascotController {
     private var home: CGPoint {
         if settings.mascotHomeX >= 0, settings.mascotHomeY >= 0 {
             let p = CGPoint(x: settings.mascotHomeX, y: settings.mascotHomeY)
-            if CGDisplayBounds(CGMainDisplayID()).insetBy(dx: 20, dy: 20).contains(p) { return p }
+            if Displays.all().contains(where: { CGDisplayBounds($0).insetBy(dx: 20, dy: 20).contains(p) }) { return p }
         }
         // Bottom-right of the visible area, clear of the Dock.
         guard let screen = NSScreen.screens.first else { return CGPoint(x: 200, y: 200) }
@@ -137,7 +137,7 @@ final class MascotController {
         defer { scheduleHome() }
         homeTimer?.cancel()
         window?.ignoresMouseEvents = true
-        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let bounds = Displays.all().map { CGDisplayBounds($0) }.first { $0.contains(target) } ?? Displays.union
         let gap = model.size * 0.7
         var dx = gap, dy = -gap
         if target.x + dx + model.size > bounds.maxX { dx = -gap }
@@ -160,7 +160,8 @@ final class MascotController {
     private func travel(to dest: CGPoint, duration: Double) async {
         cancelFlight()
         let start = center
-        guard duration > 0.01 else {
+        // Reduce Motion: jump instead of flying.
+        guard duration > 0.01, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             center = dest
             place()
             return
