@@ -528,6 +528,10 @@ final class ActionExecutor {
                 break
             }
         }
+        // Finder and some system apps live outside the folders above.
+        if match == nil, let found = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.\(wanted)") {
+            match = found
+        }
         guard let match else { return fail("No app called \(name) found. Try Spotlight with press_keys cmd+space.") }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
