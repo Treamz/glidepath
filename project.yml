@@ -7,8 +7,6 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_IDENTITY: "Apple Development"
     ENABLE_HARDENED_RUNTIME: YES
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -41,3 +39,29 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.treamz.glidepath
         GENERATE_INFOPLIST_FILE: NO
+  GlidepathTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Glidepath
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: me.treamz.glidepath.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Glidepath.app/Contents/MacOS/Glidepath
+        BUNDLE_LOADER: $(TEST_HOST)
+    configFiles:
+      Debug: Config/Base.xcconfig
+      Release: Config/Base.xcconfig
+schemes:
+  Glidepath:
+    build:
+      targets:
+        Glidepath: all
+        GlidepathTests: [test]
+    test:
+      targets:
+        - GlidepathTests
+

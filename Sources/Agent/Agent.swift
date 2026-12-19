@@ -154,9 +154,27 @@ final class Agent {
         togglePanel()
     }
 
+    /// `Glidepath --demo N`: runs a built-in scenario on the demo planner, with no keys.
+    private var demoRun = false
+
+    func runDemo(_ number: Int) {
+        let scenarios = DemoBrain.scenarios
+        let text = scenarios[max(0, min(scenarios.count - 1, number - 1))]
+        endSession()
+        demoRun = true
+        overlay.show()
+        if usesMascot { mascot.show() } else { hud.show() }
+        startSession()
+        Log.info("demo \(number): \(text)")
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            self?.submit(text)
+        }
+    }
+
     func startSession() {
         guard !running else { return }
-        let mode = settings.mode
+        let mode = demoRun ? BrainMode.claude : settings.mode
         Log.info("start \(mode.rawValue): screen \(CGPreflightScreenCaptureAccess()), accessibility \(AXIsProcessTrusted()), mic \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue), gemini key \(!settings.apiKey.isEmpty)")
         if let problem = readinessProblem(for: mode) {
             Log.info("not ready: \(problem)")
@@ -171,7 +189,7 @@ final class Agent {
         activeMode = mode
         running = true
         hud.model.status = .connecting
-        let agentName = settings.claudeTransport.shortName
+        let agentName = demoRun ? "Demo" : settings.claudeTransport.shortName
         hud.model.modeTitle = mode == .gemini ? "Gemini" : mode == .claude ? agentName : "Gemini + \(agentName)"
         overlay.show()
         takeover.start()
@@ -259,7 +277,7 @@ final class Agent {
             if settings.apiKey.trimmingCharacters(in: .whitespaces).isEmpty { return "Add a Gemini API key in Settings" }
             if !CGPreflightScreenCaptureAccess() { return "Allow Screen Recording in Settings" }
         }
-        if mode != .gemini {
+        if mode != .gemini, !demoRun {
             let backend = settings.claudeTransport
             if backend == .api, settings.anthropicKey.trimmingCharacters(in: .whitespaces).isEmpty {
                 return "Add an Anthropic API key in Settings"
@@ -271,6 +289,7 @@ final class Agent {
 
     func endSession() {
         teardown()
+        demoRun = false
         overlay.hide()
         hud.model.status = .idle
         hud.model.userLine = ""
@@ -582,7 +601,7 @@ final class Agent {
         let context: ContextProvider = { [weak self] in
             await self?.executor.screenContext(space: .screenshot) ?? ""
         }
-        let brain = try Operators.make(settings.claudeTransport, settings: settings, system: system, tools: tools,
+        let brain = try Operators.make(demoRun ? .demo : settings.claudeTransport, settings: settings, system: system, tools: tools,
                                        server: mcp, handler: handler, context: context)
         let name = settings.claudeTransport.shortName
         brain.onText = { [weak self] text in

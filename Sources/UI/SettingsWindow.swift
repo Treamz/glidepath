@@ -79,6 +79,9 @@ private struct SettingsView: View {
                 case .codex:
                     TextField("Model (blank = Codex default)", text: $settings.codexModel)
                     agentNote(found: CodexBrain.findCodex() != nil, name: "Codex", signIn: "run `codex login` in Terminal")
+                case .demo:
+                    Text("Runs short commands without any model, for trying Glidepath: “open Notes, new, type hello”, “show Format”, “scroll down”, “drag window right”.")
+                        .font(.caption).foregroundStyle(.secondary)
                 case .geminiCLI:
                     TextField("Model (blank = Gemini CLI default)", text: $settings.geminiCLIModel)
                     agentNote(found: Operators.findGeminiCLI() != nil, name: "Gemini CLI", signIn: "run `gemini` once in Terminal and sign in with Google")

@@ -45,16 +45,18 @@ Every agent runs locked down: its own shell, file, web and browser tools are swi
   - a Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey), for the Gemini and Hybrid modes;
   - one agent for the Agent and Hybrid modes: Claude Code, OpenCode, Codex or Gemini CLI installed and signed in, or an Anthropic API key.
 
-## Build
+## Build and run
 
 ```sh
-cp Config/Local.example.xcconfig Config/Local.xcconfig   # put your Apple team ID in it
-xcodegen generate
-open Glidepath.xcodeproj                                 # then Run
+make bootstrap   # checks Xcode, installs XcodeGen if needed, generates the project
+make run         # builds, installs to /Applications and starts Glidepath
+make demo N=1    # a built-in scenario on the demo planner: no keys, no network (N = 1, 2, 3)
+make test        # unit tests
 ```
 
-Signing with a stable identity matters: macOS ties the Screen Recording and Accessibility
-permissions to the app's signature, so an ad-hoc build loses them after every rebuild.
+Put your Apple team ID in `Config/Local.xcconfig` (made by `make bootstrap`) to sign with a stable
+identity: macOS ties the Screen Recording and Accessibility permissions to the app's signature, so
+an ad-hoc build loses them after every rebuild.
 
 ## First run
 
@@ -64,7 +66,8 @@ permissions to the app's signature, so an ad-hoc build loses them after every re
 
 | Control | What it does |
 |---|---|
-| <kbd>⌃⌥Space</kbd> | Open / minimise the bar (starts a session) |
+| <kbd>⌃⌥Space</kbd> (configurable) | Start a session, then open or close the controls |
+| <kbd>⌘D</kbd> | Switch between voice and typing |
 | Stop, <kbd>Esc</kbd> twice, or say "stop" | Stop the current task, keep listening |
 | Mic button | Mute, then type instead |
 | × | End the session |
@@ -91,6 +94,17 @@ mic ─► SpeechAnalyzer (on device) ─► text + window as text ─► Claude
 - `Sources/Agent/Agent.swift`: picks the brain and hands work between them.
 
 Gemini uses coordinates normalized to 0–1000. Claude uses pixels of a screenshot whose longest side is 1280.
+
+## More
+
+- [Architecture](docs/architecture.md) · [Protocol](docs/protocol.md) · [Threat model](docs/threat-model.md)
+- [Parity with the build brief](docs/parity.md) · [Known issues](docs/known-issues.md) · [Demo scenarios](docs/demo/README.md) · [Sources](docs/sources.md)
+
+What else is in the box: the user always wins (moving the mouse pauses the agent and releases
+every key and button it holds), secrets in window text and tool results are masked before any
+model sees them, terminals and password or privacy prompts are off limits, a daily time budget
+asks before going past 50 % and 100 %, permanent memory and history live in a local SQLite file,
+and latency (`capture_ms`, `first_action_ms`, `action_apply_ms`) goes to the log.
 
 ## Limits
 

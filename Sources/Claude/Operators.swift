@@ -8,6 +8,8 @@ enum Operators {
         server.tools = tools
         server.handleTool = handler
         switch backend {
+        case .demo:
+            return DemoBrain(handleTool: handler)
         case .api:
             return ClaudeAPIBrain(apiKey: settings.anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines),
                                   model: settings.claudeModel, system: system, tools: tools,
@@ -107,7 +109,7 @@ enum Operators {
 
     static func isInstalled(_ backend: ClaudeTransport) -> Bool {
         switch backend {
-        case .api: true
+        case .api, .demo: true
         case .claudeCode: ClaudeCodeBrain.findClaude() != nil
         case .openCode: findOpenCode() != nil
         case .codex: CodexBrain.findCodex() != nil

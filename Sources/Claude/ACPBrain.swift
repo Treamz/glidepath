@@ -382,7 +382,7 @@ final class ACPBrain: ClaudeBrain {
             } else {
                 respond(id, result: ["outcome": ["outcome": "cancelled"]])
             }
-            if !allowed { Log.info("\(launch.name): refused permission for \(call["title"] as? String ?? "a tool")") }
+            if !allowed { Log.info("\(launch.name): refused permission for \(Redactor.redact(String((call["title"] as? String ?? "a tool").prefix(80))))") }
         default:
             // fs/*, terminal/* and anything else: we offer none of them.
             if let id = message["id"] { respond(id, error: (-32601, "Glidepath does not provide \(method ?? "this")")) }
@@ -395,7 +395,7 @@ final class ACPBrain: ClaudeBrain {
     private static let toolNames: Set<String> = Set((ToolSpecs.all(.screenshot) + [ToolSpecs.screenshot]).map(\.name))
     private static let forbiddenKinds: Set<String> = ["execute", "edit", "delete", "move", "read", "fetch", "search"]
 
-    private static func isGlidepathTool(_ call: [String: Any]) -> Bool {
+    static func isGlidepathTool(_ call: [String: Any]) -> Bool {
         if let kind = call["kind"] as? String, forbiddenKinds.contains(kind) { return false }
         let title = (call["title"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         for name in toolNames {

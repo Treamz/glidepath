@@ -1,3 +1,8 @@
-// Shared build settings. Put your own signing team in Config/Local.xcconfig
-// (copy Config/Local.example.xcconfig); that file is not committed.
+// Shared build settings.
+// Without Config/Local.xcconfig the app is signed ad hoc, which works, but macOS forgets the
+// Screen Recording and Accessibility permissions after every rebuild. Copy
+// Config/Local.example.xcconfig to Config/Local.xcconfig and add your team to keep them.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
 #include? "Local.xcconfig"

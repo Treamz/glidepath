@@ -47,7 +47,7 @@ enum BrainMode: String, CaseIterable, Identifiable, Sendable {
 
 /// The text-and-accessibility agent ("operator") and how Glidepath reaches it.
 enum ClaudeTransport: String, CaseIterable, Identifiable, Sendable {
-    case claudeCode, api, openCode, codex, geminiCLI
+    case claudeCode, api, openCode, codex, geminiCLI, demo
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -56,6 +56,7 @@ enum ClaudeTransport: String, CaseIterable, Identifiable, Sendable {
         case .openCode: "OpenCode (any model you set up there)"
         case .codex: "Codex (your ChatGPT plan)"
         case .geminiCLI: "Gemini CLI (your Google account)"
+        case .demo: "Demo planner (no AI, no network)"
         }
     }
     /// Short name for the HUD and messages.
@@ -65,6 +66,7 @@ enum ClaudeTransport: String, CaseIterable, Identifiable, Sendable {
         case .openCode: "OpenCode"
         case .codex: "Codex"
         case .geminiCLI: "Gemini CLI"
+        case .demo: "Demo"
         }
     }
 }

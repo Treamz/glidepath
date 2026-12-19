@@ -41,6 +41,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         registerHotKey()
 
+        if let i = CommandLine.arguments.firstIndex(of: "--demo") {
+            let n = CommandLine.arguments.count > i + 1 ? Int(CommandLine.arguments[i + 1]) ?? 1 : 1
+            agent.runDemo(n)
+            return
+        }
         let s = Settings.shared
         if (s.mode != .claude && s.apiKey.isEmpty) || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() {
             agent.settingsWindow.show()

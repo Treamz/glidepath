@@ -494,8 +494,14 @@ final class ActionExecutor {
         var match: URL?
         for dir in candidates {
             guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
-            if let hit = items.first(where: { $0.lowercased() == wanted + ".app" })
-                ?? items.first(where: { $0.lowercased().hasPrefix(wanted) && $0.hasSuffix(".app") }) {
+            // Match the file name or the localized name ("Заметки" is Notes.app).
+            func names(_ item: String) -> [String] {
+                let display = FileManager.default.displayName(atPath: "\(dir)/\(item)").lowercased()
+                return [item.lowercased().replacingOccurrences(of: ".app", with: ""), display.replacingOccurrences(of: ".app", with: "")]
+            }
+            let apps = items.filter { $0.hasSuffix(".app") }
+            if let hit = apps.first(where: { names($0).contains(wanted) })
+                ?? apps.first(where: { names($0).contains { $0.hasPrefix(wanted) } }) {
                 match = URL(fileURLWithPath: dir).appendingPathComponent(hit)
                 break
             }

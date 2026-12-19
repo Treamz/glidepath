@@ -5,6 +5,20 @@ import SwiftUI
 enum AgentStatus: Equatable {
     case idle, connecting, listening, thinking, acting(String), speaking, paused(String), error(String)
 
+    /// For the log: the kind only, never labels or messages that may hold screen text.
+    var logName: String {
+        switch self {
+        case .idle: "idle"
+        case .connecting: "connecting"
+        case .listening: "listening"
+        case .thinking: "thinking"
+        case .acting: "acting"
+        case .speaking: "speaking"
+        case .paused: "paused"
+        case .error: "error"
+        }
+    }
+
     var title: String {
         switch self {
         case .idle: "Off"
@@ -29,7 +43,7 @@ struct PendingConfirmation: Equatable {
 @MainActor
 final class HUDModel: ObservableObject {
     @Published var status: AgentStatus = .idle {
-        didSet { if status != oldValue { Log.info("status: \(status.title)") } }
+        didSet { if status != oldValue { Log.info("status: \(status.logName)") } }
     }
     @Published var userLine = ""
     @Published var modelLine = ""
