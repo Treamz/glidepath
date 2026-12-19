@@ -52,12 +52,23 @@ final class ActionExecutor {
         if Self.actingTools.contains(name), let reason = Guard.blockReason(allowTerminals: settings.allowTerminals) {
             Log.info("blocked \(name): sensitive app")
             outcome = fail(reason)
+        } else if ["click", "hold", "hover", "scroll", "drag"].contains(name),
+                  let reason = targetBlock(a, name, space: space) {
+            Log.info("blocked \(name): target app")
+            outcome = fail(reason)
         } else {
             outcome = await perform(name, a, space: space, isCurrent: isCurrent)
         }
         outcome.json = Redactor.redact(json: outcome.json) as? [String: Any] ?? outcome.json
         Metrics.action(name, applyMs: Int(Date().timeIntervalSince(started) * 1000), ok: !outcome.isError)
         return outcome
+    }
+
+    /// A click behind the frontmost app can still land on a terminal or a password prompt.
+    private func targetBlock(_ a: [String: Any], _ name: String, space: CoordinateSpace) -> String? {
+        let keys = name == "drag" ? ("from_x", "from_y") : ("x", "y")
+        guard a[keys.0] != nil else { return nil }
+        return Guard.blockReason(at: point(a, keys.0, keys.1, space), allowTerminals: settings.allowTerminals)
     }
 
     private func perform(_ name: String, _ a: [String: Any], space: CoordinateSpace,
@@ -163,6 +174,7 @@ final class ActionExecutor {
         case "type_text":
             let text = (a["text"] as? String) ?? ""
             hud.model.status = .acting("Typing")
+            if await Self.focusedIsSecure() { return fail("That is a password field. The user types passwords themselves.") }
             let risky = bool(a, "irreversible") || (Guard.frontmostIsTerminal && text.contains("\n"))
             if risky, !(await confirm(string(a, "summary", fallback: "Type and send: \(text.prefix(60))"), isCurrent)) {
                 return cancelled()
@@ -282,17 +294,23 @@ final class ActionExecutor {
             // Long or formatted text goes in through the clipboard, which is put back afterwards.
             let text = (a["text"] as? String) ?? ""
             hud.model.status = .acting("Pasting")
+            if await Self.focusedIsSecure() { return fail("That is a password field. The user types passwords themselves.") }
             let risky = bool(a, "irreversible") || (Guard.frontmostIsTerminal && text.contains("\n"))
             if risky, !(await confirm(string(a, "summary", fallback: "Paste: \(text.prefix(60))"), isCurrent)) { return cancelled() }
             guard isCurrent() else { return stopped() }
             let board = NSPasteboard.general
-            let saved = board.string(forType: .string)
+            // The whole clipboard, not just the string: a copied file or image must come back.
+            let saved = board.pasteboardItems?.map { item -> NSPasteboardItem in
+                let copy = NSPasteboardItem()
+                for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+                return copy
+            } ?? []
             board.clearContents()
             board.setString(text, forType: .string)
             _ = InputDriver.press(combo: "cmd+v")
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: .milliseconds(900))
             board.clearContents()
-            if let saved { board.setString(saved, forType: .string) }
+            board.writeObjects(saved)
             return await afterAction(settle: 150)
 
         case "open_app":
@@ -374,7 +392,7 @@ final class ActionExecutor {
             lines.append("\(e.role) \"\(label)\" at (\(Int(c.x.rounded())), \(Int(c.y.rounded())))")
         }
         if elements.isEmpty { lines.append("(No accessible elements; take a screenshot to see the window.)") }
-        return lines.joined(separator: "\n")
+        return Redactor.redact(lines.joined(separator: "\n"))
     }
 
     private static func readElements(query: String, limit: Int = 80) async -> (String, [UIElements.Element]) {
@@ -424,6 +442,10 @@ final class ActionExecutor {
         // No field values in the log: they can be private.
         Log.info("after action: app \(focus["app"] ?? "?"), focused \(focus["role"] ?? "-")")
         return outcome
+    }
+
+    private static func focusedIsSecure() async -> Bool {
+        await Task.detached { UIElements.focusSummary()["secure"] == "1" }.value
     }
 
     private static func windowTitle() async -> String {
@@ -536,17 +558,19 @@ final class ActionExecutor {
 
     // MARK: Coordinates
 
-    /// The display the agent works on. Gemini: the one the stream shows. Claude and other text
-    /// agents: the one picked when the window was last read or photographed.
+    /// The display the agent works on. Gemini: the display of the frame it was last sent, so a
+    /// click planned on the old picture can't land on a display it hasn't seen yet. Text agents:
+    /// the display of the last window read or screenshot.
     private var activeDisplay: CGDirectDisplayID = CGMainDisplayID()
     private var screenBounds: CGRect {
-        CGDisplayBounds(screen.isStreaming ? screen.displayID : activeDisplay)
+        CGDisplayBounds(screen.isStreaming ? screen.shownDisplayID : activeDisplay)
     }
 
-    /// Screenshot pixels per screen point in Claude's space.
+    /// Screenshot pixels per screen point in Claude's space. Uses the captured image's pixels,
+    /// not the display's points, so a Retina screen with "Larger Text" still lines up.
     private var screenshotScale: CGFloat {
-        let b = screenBounds
-        return min(1, CoordinateSpace.claudeMaxSide / max(b.width, b.height))
+        let pixels = CGDisplayPixelsWide(screen.isStreaming ? screen.shownDisplayID : activeDisplay)
+        return min(1, CoordinateSpace.claudeMaxSide / CGFloat(max(pixels, 1)))
     }
 
     private func fromSpace(_ x: Double, _ y: Double, _ space: CoordinateSpace) -> CGPoint {

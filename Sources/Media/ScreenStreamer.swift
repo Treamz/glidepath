@@ -14,6 +14,8 @@ final class ScreenStreamer {
     var onDisplayChange: (Int, Int) -> Void = { _, _ in }
     /// The display the last frame showed; coordinates refer to it.
     private(set) var displayID: CGDirectDisplayID = CGMainDisplayID()
+    /// The display of the frame the model has actually been sent, which may lag a display switch.
+    private(set) var shownDisplayID: CGDirectDisplayID = CGMainDisplayID()
 
     /// Longest side of the frame sent to the model, in pixels.
     private let maxSide: CGFloat = 1536
@@ -72,6 +74,7 @@ final class ScreenStreamer {
         if !force, jpeg == lastFrame, Date().timeIntervalSince(lastSentAt) < 10 { return }
         lastFrame = jpeg
         lastSentAt = Date()
+        shownDisplayID = displayID
         onFrame(jpeg)
     }
 

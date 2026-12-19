@@ -242,17 +242,35 @@ final class Agent {
             guard let self else { return }
             self.usage.allowContinue()
             self.hud.model.usagePrompt = nil
-            if self.hud.model.micMuted { self.toggleMic() }
+            // A budget pause is not a Stop: the next words are acted on.
+            self.stopLatched = false
+            self.awaitingTurnAfterStop = false
+            if self.mutedForBudget {
+                self.mutedForBudget = false
+                if self.hud.model.micMuted { self.toggleMic() }
+            }
+            self.hud.model.status = .listening
         }
     }
 
-    /// At 50 % and 100 % of the daily budget: stop the task, mute, and ask.
+    /// True only when the budget pause itself muted the mic, so Continue doesn't unmute the user.
+    private var mutedForBudget = false
+
+    /// At 50 % and 100 % of the daily budget: pause the task and ask. Not a Stop —
+    /// Continue resumes listening without the user having to speak twice.
     private func askToContinueUsage(percent: Int) {
-        stopTask()
-        if !hud.model.micMuted { toggleMic() }
+        epoch += 1
+        InputDriver.releaseAll()
+        audio?.flushPlayback()
+        speaker?.stop()
+        if !hud.model.micMuted {
+            mutedForBudget = true
+            toggleMic()
+        }
         hud.model.usagePrompt = percent >= 100
             ? "Today's Glidepath time is used up. Continue anyway?"
             : "You've used \(percent)% of today's Glidepath time. Continue?"
+        hud.model.status = .paused("Daily time")
         hud.show()
     }
 
@@ -428,15 +446,18 @@ final class Agent {
         case .modelTranscript(let text):
             hud.model.modelLine = appendLine(hud.model.modelLine, text)
         case .interrupted:
+            // The user talked over Gemini: drop whatever it was doing, like a typed request does.
             audio?.flushPlayback()
             speakingUntil = .distantPast
+            epoch += 1
+            InputDriver.releaseAll()
+            executor.resolveConfirmation(false)
             hud.model.status = claude?.isBusy == true ? .thinking : .listening
         case .turnComplete:
+            // Recorded as running; finished when its tools come back, so a kill mid-action
+            // leaves something to resume.
             let said = geminiTurnText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !said.isEmpty {
-                Memory.shared.beginTask(said)
-                Memory.shared.finishLatestTask(outcome: hud.model.modelLine, status: "done")
-            }
+            if !said.isEmpty { Memory.shared.beginTask(said) }
             geminiTurnText = ""
             hud.model.userLine = ""
             awaitingTurnAfterStop = false
@@ -519,6 +540,7 @@ final class Agent {
                 responses.append(["id": call.id, "name": call.name, "response": result])
             }
             if let owner, owner === self.client { owner.sendToolResponses(responses) }
+            Memory.shared.finishLatestTask(outcome: self.hud.model.modelLine, status: "done")
             self.settleStatus()
         }
     }
@@ -768,6 +790,10 @@ final class Agent {
         if activeMode == .claude {
             agentRequest(text)
         } else {
+            // A typed request in Gemini or Hybrid cancels the action in flight too.
+            epoch += 1
+            InputDriver.releaseAll()
+            executor.resolveConfirmation(false)
             Metrics.userRequestEnded()
             geminiTurnText += text + " "
             client?.sendText(text)

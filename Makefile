@@ -16,7 +16,7 @@ bootstrap:
 
 build:
 	@[ -d Glidepath.xcodeproj ] || xcodegen generate
-	$(XCB) build | grep -E "error:|warning:|BUILD" || true
+	set -o pipefail; $(XCB) build | grep -E "error:|warning:|BUILD"
 
 # Installed to /Applications so macOS keeps its permissions in one place.
 run: build
@@ -30,7 +30,7 @@ demo: build
 
 test:
 	@[ -d Glidepath.xcodeproj ] || xcodegen generate
-	$(XCB) test | grep -E "error:|Executed|TEST (SUCCEEDED|FAILED)" || true
+	set -o pipefail; $(XCB) test | grep -E "error:|Executed|TEST (SUCCEEDED|FAILED)"
 
 permissions:
 	@scripts/permissions-check.sh

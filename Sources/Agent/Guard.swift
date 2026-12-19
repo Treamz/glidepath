@@ -80,6 +80,33 @@ enum Guard {
         // Cmd+Return sends in many mail and chat apps.
         if command && enter { return true }
         if enter && frontmostIsTerminal { return true }
+        // Return in mail or a messenger sends the message.
+        if enter && frontmostNeedsReview { return true }
         return false
+    }
+
+    /// The app that owns the window under a point, for clicks that land behind the frontmost app.
+    static func appID(at point: CGPoint) -> String? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let ours = ProcessInfo.processInfo.processIdentifier
+        for info in list {
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int, pid != Int(ours) else { continue }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+            let frame = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
+            if frame.contains(point), let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
+                return app.bundleIdentifier
+            }
+        }
+        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    }
+
+    /// Whether a click at this point is forbidden, whatever app is in front.
+    static func blockReason(at point: CGPoint, allowTerminals: Bool) -> String? {
+        guard let id = appID(at: point) else { return nil }
+        if forbidden.contains(id) { return "That window is a password, admin or lock-screen prompt. Glidepath never operates it." }
+        if !allowTerminals, terminals.contains(id) {
+            return "Terminals are not automated (Settings → Behaviour can allow it). Tell the user the command instead."
+        }
+        return nil
     }
 }

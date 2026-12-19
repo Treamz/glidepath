@@ -46,7 +46,7 @@ Mac (capture, input, accessibility, overlays, memory) runs inside the app.
 | Brain | Space | Meaning |
 |---|---|---|
 | Gemini Live | `normalized` | 0–1000 over the frame of the active display |
-| Text agents | `screenshot` | pixels of a screenshot of the active display whose longest side is 1280 |
+| Text agents | `screenshot` | pixels of a screenshot of the active display, scaled so its longest side is at most 1280 of the display's own pixels (not points) |
 
 `ActionExecutor` converts both to global screen points. The active display is the one holding the
 frontmost window; Gemini is told when it changes.

@@ -41,6 +41,9 @@ enum InputDriver {
 
     /// Buttons and modifier keys we currently hold down, so `releaseAll` can let go of them.
     nonisolated(unsafe) private static var heldButtons: Set<UInt32> = []
+    nonisolated(unsafe) private static var heldModifiers: Set<UInt16> = []
+    /// Bumped by `releaseAll`. A drag or hold started under an older generation stops at once.
+    nonisolated(unsafe) private static var generation: UInt64 = 0
     private static let heldLock = NSLock()
 
     private static func setHeld(_ button: CGMouseButton, _ down: Bool) {
@@ -54,11 +57,13 @@ enum InputDriver {
     @MainActor
     static func drag(path: [CGPoint], shouldContinue: () -> Bool = { true }) async {
         guard let start = path.first, path.count >= 2 else { return }
+        let started = generation
         move(to: start)
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left))
         setHeld(.left, true)
         var last = start
         defer {
+            // releaseAll may have already let go; a second mouse-up is harmless.
             post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left))
             setHeld(.left, false)
         }
@@ -66,7 +71,7 @@ enum InputDriver {
             let steps = max(4, Int(hypot(next.x - last.x, next.y - last.y) / 25))
             let from = last
             for i in 1...steps {
-                guard shouldContinue() else { return }
+                guard shouldContinue(), generation == started else { return }
                 let t = CGFloat(i) / CGFloat(steps)
                 let p = CGPoint(x: from.x + (next.x - from.x) * t, y: from.y + (next.y - from.y) * t)
                 post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
@@ -84,11 +89,12 @@ enum InputDriver {
     /// Presses and holds the left button for `milliseconds` (long-press menus, confirm-by-holding).
     @MainActor
     static func hold(at point: CGPoint, milliseconds: Int, shouldContinue: () -> Bool = { true }) async {
+        let started = generation
         move(to: point)
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left))
         setHeld(.left, true)
         let until = Date().addingTimeInterval(Double(max(50, min(5_000, milliseconds))) / 1000)
-        while Date() < until, shouldContinue() { try? await Task.sleep(for: .milliseconds(20)) }
+        while Date() < until, shouldContinue(), generation == started { try? await Task.sleep(for: .milliseconds(20)) }
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left))
         setHeld(.left, false)
     }
@@ -97,19 +103,22 @@ enum InputDriver {
     /// the user takes over, so nothing stays pressed behind their back.
     static func releaseAll() {
         let location = CGEvent(source: nil)?.location ?? .zero
-        let held = heldLock.withLock { () -> Set<UInt32> in
+        let (held, modifiers) = heldLock.withLock { () -> (Set<UInt32>, Set<UInt16>) in
             let h = heldButtons
+            let m = heldModifiers
             heldButtons.removeAll()
-            return h
+            heldModifiers.removeAll()
+            generation &+= 1
+            return (h, m)
         }
         for raw in held {
             let button = CGMouseButton(rawValue: raw) ?? .left
             let type: CGEventType = button == .right ? .rightMouseUp : button == .left ? .leftMouseUp : .otherMouseUp
             post(CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: button))
         }
-        // Modifier key-ups are harmless if nothing was down.
-        for code in [kVK_Command, kVK_Shift, kVK_Option, kVK_Control, kVK_RightCommand, kVK_RightShift, kVK_RightOption, kVK_RightControl, kVK_Function] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: UInt16(code), keyDown: false)
+        // Only modifiers we ourselves pressed down, so a user holding ⌘ keeps it.
+        for code in modifiers {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
             event?.flags = []
             post(event)
         }
@@ -155,6 +164,21 @@ enum InputDriver {
             event?.flags = flags
             post(event)
         }
+    }
+
+    /// Press and hold a modifier until `releaseAll` or `releaseModifier`.
+    static func holdModifier(_ code: UInt16) {
+        heldLock.withLock { _ = heldModifiers.insert(code) }
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
+        event?.flags = []
+        post(event)
+    }
+
+    static func releaseModifier(_ code: UInt16) {
+        heldLock.withLock { _ = heldModifiers.remove(code) }
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
+        event?.flags = []
+        post(event)
     }
 
     /// Presses a combo like "cmd+shift+t", "return", "escape", "cmd+space".

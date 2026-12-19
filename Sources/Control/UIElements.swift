@@ -165,9 +165,11 @@ enum UIElements {
             summary["role"] = role.replacingOccurrences(of: "AX", with: "")
             let label = describe(element)
             if !label.isEmpty { summary["label"] = String(label.prefix(80)) }
-            if let value: String = attribute(element, kAXValueAttribute) {
+            // Password fields never leave the Mac.
+            if role != "AXSecureTextField", let value: String = attribute(element, kAXValueAttribute) {
                 summary["value"] = value.count > 300 ? "…" + String(value.suffix(300)) : value
             }
+            if role == "AXSecureTextField" { summary["secure"] = "1" }
         }
         return summary
     }

@@ -83,9 +83,10 @@ final class Memory {
         }
     }
 
-    /// The last task of the previous session if it never finished, to offer picking it up again.
+    /// The last task that never finished, to offer picking it up again. `interrupted` is a
+    /// clean quit; `stopped` is the user pressing Stop; `running` is a crash or a kill.
     func unfinishedTask() -> TaskEntry? {
-        query("SELECT id, at, request, outcome, status FROM tasks WHERE status = 'interrupted' AND at > ? ORDER BY id DESC LIMIT 1",
+        query("SELECT id, at, request, outcome, status FROM tasks WHERE status IN ('interrupted', 'stopped', 'running') AND at > ? ORDER BY id DESC LIMIT 1",
               [Date().addingTimeInterval(-6 * 3600).timeIntervalSince1970]) { row in
             TaskEntry(id: sqlite3_column_int64(row, 0), at: Date(timeIntervalSince1970: sqlite3_column_double(row, 1)),
                       request: Self.text(row, 2), outcome: Self.text(row, 3), status: Self.text(row, 4))
