@@ -168,7 +168,11 @@ final class Agent {
         Log.info("demo \(number): \(text)")
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
-            self?.submit(text)
+            guard let self else { return }
+            // The demo types its own script; the mic must not hear the reply and feed it back.
+            self.hud.model.micMuted = true
+            self.audio?.setMuted(true)
+            self.submit(text)
         }
     }
 
@@ -744,8 +748,9 @@ final class Agent {
             stopTask()
             return
         }
-        // While a reply is being read aloud, a phrase that repeats it is our own echo, not the user.
-        if let speaker, Date() < speaker.speakingUntil, claudeLine.lowercased().contains(bare), bare.count > 3 { return }
+        // While a reply is being read aloud, anything heard is the speakers, not the user:
+        // without echo cancellation the mic picks up our own voice.
+        if let speaker, Date() < speaker.speakingUntil.addingTimeInterval(0.6) { return }
         stopLatched = false
         agentRequest(text)
     }
