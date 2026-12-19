@@ -94,7 +94,16 @@ private struct SettingsView: View {
                 Text("Get one at aistudio.google.com/apikey. Stored in your Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Model", text: $settings.model)
-                TextField("Voice (blank = default)", text: $settings.voice)
+                Picker("Voice", selection: $settings.voice) {
+                    Section("Female") {
+                        ForEach(GeminiVoices.all.filter(\.female)) { Text($0.label).tag($0.name) }
+                    }
+                    Section("Male") {
+                        ForEach(GeminiVoices.all.filter { !$0.female }) { Text($0.label).tag($0.name) }
+                    }
+                }
+                Text("Gemini Live only. Applies to the next session.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Behaviour") {
                 Picker("Shortcut", selection: $settings.hotkey) {

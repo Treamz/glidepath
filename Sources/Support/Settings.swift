@@ -209,7 +209,7 @@ final class Settings: ObservableObject {
 
     private init() {
         model = defaults.string(forKey: "model") ?? "gemini-live-1"
-        voice = defaults.string(forKey: "voice") ?? ""
+        voice = defaults.string(forKey: "voice") ?? GeminiVoices.default
         customInstructions = defaults.string(forKey: "customInstructions") ?? ""
         actionSpeed = ActionSpeed(rawValue: defaults.string(forKey: "actionSpeed") ?? "") ?? .balanced
         let seconds = defaults.double(forKey: "confirmSeconds")
