@@ -1,5 +1,7 @@
 # Glidepath
 
+[![Launched on Fazier](https://fazier.com/api/v1//public/badges/launch_badges.svg?badge_type=launched&theme=light)](https://fazier.com)
+
 Talk to your Mac and watch it work. An open-source, real-time computer-use agent for macOS,
 built natively in Swift. Choose its brain:
 
