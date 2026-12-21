@@ -1,6 +1,6 @@
 # Glidepath
 
-[![Launched on Fazier](https://fazier.com/api/v1//public/badges/launch_badges.svg?badge_type=launched&theme=light)](https://fazier.com)
+<a href="https://fazier.com"><img src="https://fazier.com/api/v1//public/badges/launch_badges.svg?badge_type=launched&theme=light" alt="Launched on Fazier" width="103" height="44"></a>
 
 Talk to your Mac and watch it work. An open-source, real-time computer-use agent for macOS,
 built natively in Swift. Choose its brain:
